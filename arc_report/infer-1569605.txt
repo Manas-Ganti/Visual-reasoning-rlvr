@@ -1,0 +1,45 @@
+[arc_env] python=/home/manasganti/.conda/envs/vrr-train-b200/bin/python
+Evaluating Qwen/Qwen2.5-VL-32B-Instruct on 8 held-out test images (budgets=[6], degradations=['clean'], backend=hf, world_size=4).
+=== Policy: pass rate × degradation × budget ===
+  budget            clean
+       6            0.625
+
+=== Policy: class breakdown (collapse check) ===
+  truth AI   n=   0  ->  AI=   0  REAL=   0  no_answer=   0
+  truth REAL n=   8  ->  AI=   3  REAL=   5  no_answer=   0
+  predicted AI on 37.5% of answered episodes (near 0% or 100% = class collapse, accuracy is meaningless)
+
+=== Policy: pass rate × generator ===
+  generator                   n      acc   recall(AI)   answer
+  sdxl                        8    0.625        0.000    1.000
+
+=== Base: pass rate × degradation × budget ===
+  budget            clean
+       6            0.875
+
+=== Base vs Policy (McNemar @ clean, budget 6, n=8) ===
+  base-only-correct=2 policy-only-correct=0 p=0.4795
+  accuracy delta: -0.250
+
+=== Base: class breakdown (collapse check) ===
+  truth AI   n=   0  ->  AI=   0  REAL=   0  no_answer=   0
+  truth REAL n=   8  ->  AI=   1  REAL=   7  no_answer=   0
+  predicted AI on 12.5% of answered episodes (near 0% or 100% = class collapse, accuracy is meaningless)
+
+=== Base: pass rate × generator ===
+  generator                   n      acc   recall(AI)   answer
+  sdxl                        8    0.875        0.000    1.000
+
+=== Calibration curve (clean, budget 6) ===
+  conf [0.60,0.70) n=  1 mean_conf=0.60 acc=1.000
+  conf [0.90,1.01) n=  7 mean_conf=0.97 acc=0.571
+--- stderr tail
+[arc_env] ignoring inherited CONDA_ENV=/home/manasganti/miniconda3/envs/vrr (set VRR_ENV to override); using /home/manasganti/.conda/envs/vrr-train-b200
+Fetching 30 files:   0%|          | 0/30 [00:00<?, ?it/s]Fetching 30 files: 100%|██████████| 30/30 [00:00<00:00, 1302.52it/s]
+Fetching 30 files:   0%|          | 0/30 [00:00<?, ?it/s]Fetching 30 files:   0%|          | 0/30 [00:00<?, ?it/s]Fetching 30 files:   0%|          | 0/30 [00:00<?, ?it/s]Fetching 30 files: 100%|██████████| 30/30 [00:00<00:00, 2380.69it/s]
+Fetching 30 files: 100%|██████████| 30/30 [00:00<00:00, 2518.70it/s]
+Fetching 30 files: 100%|██████████| 30/30 [00:00<00:00, 2208.54it/s]
+Loading weights:   0%|          | 0/1161 [00:00<?, ?it/s]Loading weights:   0%|          | 0/1161 [00:00<?, ?it/s]Loading weights:   0%|          | 0/1161 [00:00<?, ?it/s]Loading weights:   0%|          | 0/1161 [00:00<?, ?it/s]Loading weights:  67%|██████▋   | 775/1161 [00:00<00:00, 7511.03it/
+Loading weights: 100%|██████████| 1161/1161 [00:00<00:00, 3710.05it/s]
+Loading weights: 100%|██████████| 1161/1161 [00:00<00:00, 3613.75it/s]
+Loading weights: 100%|██████████| 1161/1161 [00:00<00:00, 3523.57it/s]

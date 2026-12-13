@@ -1,0 +1,18 @@
+[arc_env] python=/home/manasganti/miniconda3/envs/vrr/bin/python
+Evaluating Qwen/Qwen2.5-VL-32B-Instruct on 156 held-out test images (budgets=[6], degradations=['clean'], backend=vllm, world_size=1).
+--- stderr tail
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/manasganti/miniconda3/envs/vrr/lib/python3.11/site-packages/vllm/v1/engine/core_client.py", line 73, in make_client
+    return SyncMPClient(vllm_config, executor_class, log_stats)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/manasganti/miniconda3/envs/vrr/lib/python3.11/site-packages/vllm/v1/engine/core_client.py", line 494, in __init__
+    super().__init__(
+  File "/home/manasganti/miniconda3/envs/vrr/lib/python3.11/site-packages/vllm/v1/engine/core_client.py", line 398, in __init__
+    self._wait_for_engine_startup()
+  File "/home/manasganti/miniconda3/envs/vrr/lib/python3.11/site-packages/vllm/v1/engine/core_client.py", line 430, in _wait_for_engine_startup
+    raise RuntimeError("Engine core initialization failed. "
+RuntimeError: Engine core initialization failed. See root cause above.
+/home/manasganti/miniconda3/envs/vrr/lib/python3.11/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 2 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
+/home/manasganti/miniconda3/envs/vrr/lib/python3.11/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 3 leaked shared_memory objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
