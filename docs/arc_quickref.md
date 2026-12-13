@@ -97,6 +97,8 @@ ordinary sbatch flags after the stage, Python flags after `--`.
 MODEL=7b SFT_CKPT=none NUM_GEN=4 GROUPS_PER_STEP=1 \
   scripts/arc_submit.sh grpo --gres=gpu:1 --mem=120G --time=01:00:00 -- --max-steps 2 --logp-parity
 GROUPS_PER_STEP=8 scripts/arc_submit.sh grpo --h200 --time=02:00:00 -- --max-steps 5
+# distill on B200: HF backend, training env
+JOB=distill EVAL_BACKEND=hf scripts/arc_submit.sh infer --b200 --gres=gpu:4 --cpus-per-task=16 --mem=400G --time=12:00:00
 # adapters: HF backend, training env (vLLM drops LoRA tensors and refuses them)
 JOB=eval EVAL_BACKEND=hf ADAPTER=<ckpt> BUDGETS=6 DEGRADATIONS=clean scripts/arc_submit.sh infer --b200 --gres=gpu:4 --cpus-per-task=16 --mem=400G --time=04:00:00
 DRY_RUN=1 scripts/arc_submit.sh grpo --h200        # print the sbatch line only
@@ -118,7 +120,8 @@ HF_HOME=$HOME/hf_cache                     # token lives here too
 WANDB_DIR=$HOME/wandb                      # /projects/$USER is not writable
 VRR_ENV                                    # per launcher: vrr-train (sft/grpo; vrr-train-b200
                                            # auto on B200), vrr (infer), vrr / vrr-gen (synth)
-MAX_INSPECTS=6                             # arc_grpo.slurm
+MAX_INSPECTS=6                             # distill, SFT, groupvar, GRPO
+TRACES=data/$VRR_DATASET/sft_traces_ledger.jsonl
 ARC_ACCOUNT=ece-6524-spring2026            # arc_submit.sh
 ```
 
@@ -190,7 +193,8 @@ work) and it can only be satisfied on a wholly idle node.
 ```
 1  manifest_stats            data sanity — every predictor ~0.5, else the gates measure the file
 2  JOB=budget  AUC=1         the ceiling AT THE AGENT'S BUDGET; budget 0 is the floor. Gap >=0.15
-3  JOB=distill               rejection-sampled traces -> data/<ds>/sft_traces.jsonl
+3  JOB=distill               rejection-sampled traces -> $TRACES (sft_traces_ledger.jsonl)
+   tools/trace_stats.py      --traces $TRACES, before spending a node on SFT
 4  arc_sft.slurm             vrr-train. TARGET_AI_FRAC sets the class prior HERE and nowhere else
 5  JOB=groupvar              gate 2 vs the SFT ckpt; want usable_groups >= 0.40
 6  arc_grpo.slurm            vrr-train, GRAD_ACCUM=8, --max-steps to fit the wall

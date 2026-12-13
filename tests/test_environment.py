@@ -156,11 +156,13 @@ def test_get_trace_schema(manifest):
     env = _env(manifest)
     env.reset(options={"index": 0})
     env.step("HYPOTHESIS: iris\nACTION: INSPECT 6")
-    env.step("RECONCILIATION: CONFIRMED\nBELIEF_UPDATE: P(fake)=0.8\nACTION: VERDICT AI confidence=0.7")
+    env.step("FINDING: ARTIFACT\nCASE: cell 6 warps.\nP(fake)=0.8\nACTION: VERDICT AI confidence=0.7")
     trace = env.get_trace(global_step=3, phase="train")
     assert trace["answered"] and trace["prediction"] == "AI"
     assert trace["correct"] is True
     assert len(trace["turns"]) == 2
+    assert trace["final_p_fake"] == 0.8
+    assert trace["turns"][1]["finding"] == "artifact"
     assert set(["verdict_correct", "action_cost"]).issubset(trace["reward_breakdown"])
 
 

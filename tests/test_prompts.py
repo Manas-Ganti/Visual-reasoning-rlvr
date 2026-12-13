@@ -90,8 +90,8 @@ def test_face_domain_prompt_still_has_face_artifacts():
 def test_system_prompt_always_carries_the_format_spec():
     for domain in prompts.DOMAINS:
         text = prompts.system_prompt(domain)
-        for field in ("OBSERVATION:", "REASONING:", "HYPOTHESIS:", "ACTION:",
-                      "RECONCILIATION:", "BELIEF_UPDATE:"):
+        for field in ("OBSERVATION:", "FINDING:", "HYPOTHESIS:", "CASE:",
+                      "P(fake)=", "ACTION:"):
             assert field in text, f"{field} missing from {domain} prompt"
         assert "INSPECT <n>" in text and "VERDICT <AI|REAL>" in text
 
@@ -148,7 +148,7 @@ def test_env_explicit_domain_overrides_dataset(manifest):
 
 
 # --------------------------------------------------------------------------- #
-# Evidence asymmetry and the reconciliation tag
+# Evidence asymmetry and the ledger format
 # --------------------------------------------------------------------------- #
 # GRPO run 2 showed the policy treating "I looked and saw nothing" as strong
 # proof of REAL — median P(fake) fell 0.50 -> 0.20 -> 0.10 -> 0.05 -> 0.01 over
@@ -179,14 +179,17 @@ def test_mis_aimed_inspection_is_evidence_of_nothing():
     assert "evidence of\nNOTHING" in text or "evidence of NOTHING" in text.replace("\n", " ")
 
 
-def test_reconciliation_tags_are_defined_against_the_fake_hypothesis():
+def test_finding_tags_are_defined():
     text = prompts.system_prompt("image", budget=6)
-    for tag in ("CONFIRMED", "REFUTED", "UNCLEAR"):
+    for tag in ("ARTIFACT", "CLEAN", "NOT THERE"):
         assert tag in text
-    # the direction must be unmissable: CONFIRMED raises P(fake)
-    flat = " ".join(text.split())
-    assert "CONFIRMED means you FOUND something and P(fake) RISES" in flat
-    assert "that is REFUTED, not CONFIRMED" in flat
+
+
+def test_belief_is_asked_for_only_at_the_end():
+    text = prompts.system_prompt("image", budget=6)
+    assert "Write P(fake) ONLY in the final turn" in text
+    for old in ("RECONCILIATION", "BELIEF_UPDATE", "CONFIRMED"):
+        assert old not in text
 
 
 def test_every_domain_carries_the_asymmetry():

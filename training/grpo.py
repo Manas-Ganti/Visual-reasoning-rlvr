@@ -433,7 +433,7 @@ def main():
     if args.dry_run:
         obs, info = env.reset(options={"index": train_idx[0], "degradation": args.degradation})
         for action in ("HYPOTHESIS: h\nACTION: INSPECT 6",
-                       "RECONCILIATION: CONFIRMED\nBELIEF_UPDATE: P(fake)=0.8\nACTION: VERDICT AI confidence=0.8"):
+                       "FINDING: ARTIFACT\nCASE: cell 6 is warped.\nP(fake)=0.8\nACTION: VERDICT AI confidence=0.8"):
             obs, r, term, trunc, info = env.step(action)
             print(f"  {info['action_type']:<7} reward={r:+.3f}")
         print(f"Model: {model_name} | world_size={dist.world_size} (nodes={dist.num_nodes}) "

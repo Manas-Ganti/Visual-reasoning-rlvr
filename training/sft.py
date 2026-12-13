@@ -33,7 +33,6 @@ optimizer/param state inside the data-parallel group. One process per GPU.
 from __future__ import annotations
 
 import argparse
-import re
 import json
 import os
 import random
@@ -42,6 +41,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from env.environment import InvestigationEnv
+from env.trajectory import INSPECT, parse_turn
 from training import common
 
 # Paths are dataset-namespaced (see training/common.py: VRR_DATASET).
@@ -51,6 +51,17 @@ DEFAULT_TRACES = common.DEFAULT_TRACES
 def load_traces(path: str) -> list[dict]:
     with open(path) as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def require_budget(traces: list[dict], max_inspects: int) -> None:
+    """Replaying with a smaller budget than the traces were distilled at answers
+    the later inspects with "budget used up" instead of an image, and states the
+    wrong budget in the system prompt."""
+    most = max((sum(parse_turn(a).action_type == INSPECT for a in t.get("actions", []))
+                for t in traces), default=0)
+    if most > max_inspects:
+        raise SystemExit(f"a trace inspects {most} cells but --max-inspects is "
+                         f"{max_inspects}; pass the budget used for distillation")
 
 
 def replay_to_conversation(env: InvestigationEnv, trace: dict) -> dict | None:
@@ -67,15 +78,36 @@ def replay_to_conversation(env: InvestigationEnv, trace: dict) -> dict | None:
     return {"messages": obs["messages"], "images": obs["images"]}
 
 
+def assistant_only_labels(ids: list[int], header: list[int], end_id: int) -> list[int]:
+    """Labels that keep the loss on the model's own turns: every token after an
+    assistant ``header`` up to and including its ``end_id``. Everything else
+    (system prompt, user turns, image placeholders, padding) is -100."""
+    labels = [-100] * len(ids)
+    n, i = len(header), 0
+    while i + n <= len(ids):
+        if ids[i:i + n] != header:
+            i += 1
+            continue
+        j = i + n
+        while j < len(ids):
+            labels[j] = ids[j]
+            if ids[j] == end_id:
+                break
+            j += 1
+        i = j + 1
+    return labels
+
+
 class VisionSFTCollator:
     """Apply the chat template, process images, and mask everything but the
-    assistant tokens so the loss is on the model's own turns only. Assistant
-    masking uses the processor's ``return_assistant_tokens_mask`` when the chat
-    template supports it, and otherwise falls back to training on the full
-    sequence (still valid, just less targeted)."""
+    assistant turns so the loss is on the model's own tokens only."""
 
     def __init__(self, processor):
         self.processor = processor
+        tok = processor.tokenizer
+        # ChatML, as Qwen-VL renders it.
+        self.header = tok("<|im_start|>assistant\n", add_special_tokens=False)["input_ids"]
+        self.end_id = tok.convert_tokens_to_ids("<|im_end|>")
 
     def __call__(self, examples):
         texts, images = [], []
@@ -85,31 +117,29 @@ class VisionSFTCollator:
             )
             images.append(ex["images"])
         batch = self.processor(text=texts, images=images, return_tensors="pt", padding=True)
-        labels = batch["input_ids"].clone()
-        pad_id = self.processor.tokenizer.pad_token_id
-        if pad_id is not None:
-            labels[labels == pad_id] = -100
-        # Mask image placeholder tokens from the loss if the processor exposes them.
-        image_token_id = getattr(self.processor, "image_token_id", None)
-        if image_token_id is not None:
-            labels[labels == image_token_id] = -100
-        batch["labels"] = labels
+        rows = [assistant_only_labels(ids, self.header, self.end_id)
+                for ids in batch["input_ids"].tolist()]
+        # A template this cannot read would otherwise train on nothing, silently.
+        if any(all(x == -100 for x in row) for row in rows):
+            raise ValueError("no assistant tokens found: the chat template is not ChatML")
+        batch["labels"] = batch["input_ids"].new_tensor(rows)
         return batch
 
 
-_PFAKE_SFT = re.compile(r"P\(fake\)\s*=\s*([0-9]*\.?[0-9]+)", re.I)
-
-
 def _final_belief(trace: dict) -> float | None:
-    """The last P(fake) the teacher wrote — the number the student copies."""
-    vals = []
-    for turn in trace.get("actions", []):
-        for x in _PFAKE_SFT.findall(turn):
-            try:
-                vals.append(float(x))
-            except ValueError:      # the teacher writes prose: "0.7." and friends
-                pass
-    return vals[-1] if vals else None
+    """The teacher's final-turn P(fake) — the number the student copies."""
+    actions = trace.get("actions") or []
+    return parse_turn(actions[-1]).p_fake if actions else None
+
+
+def require_ledger_format(traces: list[dict]) -> list[dict]:
+    """Refuse traces distilled in the previous turn format. They would train the
+    student to do the opposite of what the system prompt now asks for."""
+    old = sum(any("RECONCILIATION" in a.upper() for a in t.get("actions", [])) for t in traces)
+    if old:
+        raise SystemExit(f"{old}/{len(traces)} traces use the old RECONCILIATION format — "
+                         "re-run data/build_sft_traces.py")
+    return traces
 
 
 def drop_overconfident_real(traces: list[dict], env, floor: float) -> list[dict]:
@@ -273,6 +303,8 @@ def main():
     traces = load_traces(args.traces)
     # Calibration first, then class balance: dropping rail-REAL traces already
     # raises the AI fraction, so balancing afterwards works from the real ratio.
+    require_ledger_format(traces)
+    require_budget(traces, args.max_inspects)
     traces = drop_overconfident_real(traces, env, args.min_real_belief)
     traces = balance_traces(traces, env, args.target_ai_frac)
     conversations = [c for t in traces if (c := replay_to_conversation(env, t))]

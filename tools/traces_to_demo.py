@@ -70,9 +70,9 @@ def main():
                     "verdict": t.verdict,
                     "confidence": t.confidence,
                     "p_fake": t.p_fake,
-                    "reconciliation": t.reconciliation,
+                    "finding": t.finding,
                     "observation": t.observation,
-                    "reasoning": t.reasoning,
+                    "case": t.case,
                     "hypothesis": t.hypothesis,
                 })
                 if t.action_type == "verdict":

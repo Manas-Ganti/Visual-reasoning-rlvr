@@ -51,6 +51,12 @@ export OVERVIEW_LONG_EDGE="${OVERVIEW_LONG_EDGE:-56}"
 # cycle-3 prompt pushes turns past 640, cutting them off before the ACTION line
 # (results/grpo_run3.md). GRPO logs rollout/turn_capped_rate to catch a regression.
 export MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-900}"
+# Inspect budget. Distill, SFT, the group-variance gate and GRPO must agree: the
+# system prompt states it, and SFT replays the traces through the env.
+export MAX_INSPECTS="${MAX_INSPECTS:-6}"
+# Where distillation writes and SFT reads. A new name per turn format, so the old
+# sft_traces.jsonl and its adapters are never overwritten.
+export TRACES="${TRACES:-data/${VRR_DATASET}/sft_traces_ledger.jsonl}"
 # Model weights are tens to hundreds of GB. On ARC /projects/$USER is not
 # writable for this account and /home has 640 GB, so the cache lives in $HOME.
 # The HF token is read from $HF_HOME/token: run `HF_HOME=$HOME/hf_cache hf auth login`

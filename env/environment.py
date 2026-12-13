@@ -12,7 +12,7 @@ Only two actions exist:
     INSPECT <n>                       reveal cell n (1..16); costs one budget unit
     VERDICT <AI|REAL> confidence=<c>  terminal
 
-All reasoning (observations, hypotheses, belief updates, reconciliations) lives
+All reasoning (observations, findings, hypotheses, the final case) lives
 in the *text* of each turn, not as extra actions — see ``env/prompts.py`` for the
 format and ``env/trajectory.py`` for how it is parsed. The verifiable reward
 (``env/reward.py``) is credited once, at episode end, from the accumulated
@@ -334,10 +334,10 @@ class InvestigationEnv(gym.Env):
                 "cell": entry.cell,
                 "bbox": bbox,
                 "executed": executed,
-                "reconciliation": entry.reconciliation,
+                "finding": entry.finding,
                 "p_fake": entry.p_fake,
                 "observation": entry.observation,
-                "reasoning": entry.reasoning,
+                "case": entry.case,
                 "hypothesis": entry.hypothesis,
                 "verdict": entry.verdict,
                 "confidence": entry.confidence,
@@ -428,18 +428,15 @@ def _smoke_test():
 
     scripted = [
         "OBSERVATION: Blurry scene, a sign near the centre.\n"
-        "REASONING: Generated lettering degrades before anything else does.\n"
         "HYPOTHESIS: If AI, the text on the sign in cell 6 will be unreadable.\n"
         "ACTION: INSPECT 6",
-        "RECONCILIATION: CONFIRMED - the lettering is garbled as predicted.\n"
-        "BELIEF_UPDATE: P(fake)=0.75 because the artifact is clear.\n"
-        "OBSERVATION: Garbled text.\nREASONING: Corroborate with an independent cue.\n"
+        "OBSERVATION: The lettering is garbled.\nFINDING: ARTIFACT\n"
         "HYPOTHESIS: If AI, the shadow in cell 8 will fall the wrong way.\n"
         "ACTION: INSPECT 8",
-        "RECONCILIATION: CONFIRMED - the shadow disagrees with the light source.\n"
-        "BELIEF_UPDATE: P(fake)=0.88 because two independent artifacts agree.\n"
-        "OBSERVATION: Inconsistent shadow.\nREASONING: Enough evidence to commit.\n"
-        "HYPOTHESIS: none.\nACTION: VERDICT AI confidence=0.85",
+        "OBSERVATION: The shadow disagrees with the light source.\nFINDING: ARTIFACT\n"
+        "CASE:\ncell 6: ARTIFACT - garbled lettering.\ncell 8: ARTIFACT - wrong shadow.\n"
+        "Two independent artifacts agree.\n"
+        "P(fake)=0.88\nACTION: VERDICT AI confidence=0.85",
     ]
 
     for action in scripted:

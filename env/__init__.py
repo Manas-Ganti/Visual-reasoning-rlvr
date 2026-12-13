@@ -1,9 +1,9 @@
 """visual-reasoning-rlvr environment package.
 
-An agentic RL environment where a VLM investigates a face image under a
+An agentic RL environment where a VLM investigates an image under a
 resolution/action budget — committing a falsifiable hypothesis before each
-high-resolution reveal, reconciling it afterward, and finally committing a
-verdict. The reward (``env.reward``) scores only mechanically verifiable
+high-resolution reveal, recording what each shows, and weighing the findings
+into a verdict at the end. The reward (``env.reward``) scores only mechanically verifiable
 outcomes; reasoning is forced by the trajectory structure, never judged for
 eloquence.
 """

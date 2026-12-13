@@ -9,7 +9,8 @@ a reporting function that quietly returns the wrong shape restores the silence.
 import sys
 
 from env.reward import RewardConfig
-from eval.harness import class_breakdown, compute_metrics, per_generator
+from eval.harness import (class_breakdown, compute_metrics, evidence_report,
+                          per_generator, probability_scores)
 
 sys.path.insert(0, "tools")
 from group_variance_probe import outcome_component, summarize, verdict_line  # noqa: E402
@@ -136,3 +137,60 @@ def test_summarize_counts_groups_and_rollouts():
     groups = {i: _group(i, [True, False]) for i in range(3)}
     s = summarize(groups, CFG)
     assert s["groups"] == 3 and s["rollouts"] == 6
+
+
+# --------------------------------------------------------------------------- #
+# Proper scores and the evidence ledger
+# --------------------------------------------------------------------------- #
+def test_always_half_scores_one_bit():
+    s = probability_scores([{"p_fake": 0.5, "ground_truth": "AI"},
+                            {"p_fake": 0.5, "ground_truth": "REAL"}])
+    assert s["ignorance"] == 1.0 and s["brier"] == 0.25 and s["p_fake_coverage"] == 1.0
+
+
+def test_ignorance_is_clipped_and_missing_beliefs_are_counted():
+    s = probability_scores([{"p_fake": 0.0, "ground_truth": "AI"},
+                            {"p_fake": None, "ground_truth": "AI"}])
+    assert 6.6 < s["ignorance"] < 6.7          # -log2(0.01), not infinity
+    assert s["brier"] == 1.0
+    assert s["p_fake_coverage"] == 0.5
+
+
+def test_no_beliefs_gives_no_scores():
+    s = probability_scores([{"ground_truth": "AI"}])
+    assert s["brier"] is None and s["ignorance"] is None
+
+
+def test_evidence_report_flags_unsupported_ai_verdicts():
+    rep = evidence_report([
+        {"predicted": "AI", "findings": ["clean", "clean"]},
+        {"predicted": "AI", "findings": ["not_there", "artifact"], "early_p_fake": True},
+    ])
+    assert rep["ai_without_artifact"] == 0.5
+    assert rep["first_finding_agreement"] == 0.5   # NOT THERE is skipped
+    assert rep["early_p_fake"] == 0.5
+    assert rep["real_with_artifact"] is None
+
+
+# --------------------------------------------------------------------------- #
+# SFT: loss on assistant turns only, and the replay budget
+# --------------------------------------------------------------------------- #
+def test_sft_labels_cover_only_assistant_turns():
+    from training.sft import assistant_only_labels
+
+    head, end = [1, 2], 9
+    #      system      user        assistant       user       assistant      pad
+    ids = [5, 5, 9,  1, 7, 6, 9,  1, 2, 30, 31, 9,  1, 7, 9,  1, 2, 40, 9,  0, 0]
+    kept = [(i, x) for i, x in enumerate(assistant_only_labels(ids, head, end)) if x != -100]
+    assert kept == [(9, 30), (10, 31), (11, 9), (17, 40), (18, 9)]
+
+
+def test_sft_refuses_a_budget_smaller_than_the_traces():
+    import pytest
+
+    from training.sft import require_budget
+
+    traces = [{"actions": [f"ACTION: INSPECT {i}" for i in range(1, 7)]}]
+    require_budget(traces, 6)
+    with pytest.raises(SystemExit):
+        require_budget(traces, 4)

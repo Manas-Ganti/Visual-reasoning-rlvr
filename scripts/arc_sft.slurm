@@ -39,11 +39,16 @@ DS="${DS:-configs/deepspeed_zero2.json}"          # zero3(+_offload) for 72B / f
 EPOCHS="${EPOCHS:-2}"
 PER_DEVICE_BS="${PER_DEVICE_BS:-1}"               # multi-image contexts are big
 GRAD_ACCUM="${GRAD_ACCUM:-8}"
+# 32B goes to its own -ledger directory, which arc_grpo.slurm reads by default.
+[ "$MODEL" = 32b ] && SFT_OUT="${SFT_OUT:-checkpoints/${VRR_DATASET}/sft-qwen2.5-vl-32b-ledger}"
 
 # Effective batch = PER_DEVICE_BS × GRAD_ACCUM × (nodes × gpus/node).
 arc_torchrun training/sft.py \
   --model "$MODEL" \
   --deepspeed "$DS" \
+  --traces "$TRACES" \
+  --max-inspects "$MAX_INSPECTS" \
+  ${SFT_OUT:+--output-dir "$SFT_OUT"} \
   --epochs "$EPOCHS" \
   --per-device-batch-size "$PER_DEVICE_BS" \
   --grad-accum "$GRAD_ACCUM" \

@@ -1,14 +1,14 @@
-"""Parsing and accumulation of the pre/post predict-then-verify trajectory.
+"""Parsing and accumulation of the evidence-ledger trajectory.
 
 The agent speaks only in text. Every turn it emits one labelled block (see
 ``env/prompts.FORMAT_SPEC``) carrying, at most:
 
-    RECONCILIATION  did the previous reveal match the previous hypothesis?
-    BELIEF_UPDATE   P(fake)=<0..1> after that reveal
-    OBSERVATION     what it perceives now
-    REASONING       why the next region matters
-    HYPOTHESIS      a testable prediction about the cell it will inspect
-    ACTION          INSPECT <n>  |  VERDICT <AI|REAL> confidence=<c>
+    OBSERVATION  what the last reveal (or the overview) shows
+    FINDING      ARTIFACT | CLEAN | NOT THERE for the cell just revealed
+    HYPOTHESIS   a testable prediction about the cell it will inspect next
+    CASE         final turn only: the findings laid out and weighed
+    P(fake)      final turn only: the judgement on that case
+    ACTION       INSPECT <n>  |  VERDICT <AI|REAL> confidence=<c>
 
 ``parse_turn`` turns one completion into a :class:`TurnEntry`; :class:`Trajectory`
 accumulates the episode. The reward (``env/reward.py``) reads *only* the
@@ -34,31 +34,36 @@ INVALID = "invalid"
 AI = "AI"
 REAL = "REAL"
 
-CONFIRMED = "confirmed"
-REFUTED = "refuted"
-UNCLEAR = "unclear"
+ARTIFACT = "artifact"
+CLEAN = "clean"
+NOT_THERE = "not_there"
 
 # --------------------------------------------------------------------------- #
 # Field regexes. Each label captures lazily up to the next known label or EOS.
+# FINDING and CASE are ordinary words, so they only count at the start of a line
+# and with a colon.
 # --------------------------------------------------------------------------- #
-_LABELS = r"RECONCILIATION|BELIEF_UPDATE|BELIEF|OBSERVATION|REASONING|HYPOTHESIS|ACTION"
+_BOUNDARY = (
+    r"\n\s*(?:(?:OBSERVATION|HYPOTHESIS|ACTION)\b|(?:FINDING|CASE)\s*:|P\s*\(\s*fake)"
+)
 
 
 def _field(label: str) -> re.Pattern:
-    # ``label`` may itself be an alternation (e.g. "BELIEF_UPDATE|BELIEF"), so it
-    # must be wrapped in a non-capturing group or the alternation would swallow
-    # the capture group in one of its branches.
     return re.compile(
-        rf"(?:{label})\s*:?\s*(.*?)(?=\n\s*(?:{_LABELS})\b|\Z)",
+        rf"(?:{label})\s*:?\s*(.*?)(?={_BOUNDARY}|\Z)",
         re.IGNORECASE | re.DOTALL,
     )
 
 
-_RE_RECONCILE = _field("RECONCILIATION")
 _RE_OBSERVATION = _field("OBSERVATION")
-_RE_REASONING = _field("REASONING")
 _RE_HYPOTHESIS = _field("HYPOTHESIS")
-_RE_BELIEF_FIELD = _field(r"BELIEF_UPDATE|BELIEF")
+_RE_CASE = re.compile(
+    r"^\s*CASE\s*:\s*(.*?)(?=\n\s*(?:P\s*\(\s*fake|ACTION\b)|\Z)",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+_RE_FINDING = re.compile(
+    r"^\s*FINDING\s*:\s*(NOT[\s_-]*THERE|ARTIFACT|CLEAN)\b", re.IGNORECASE | re.MULTILINE
+)
 
 # [\s]* spans the newline in "ACTION:\\nINSPECT 6" — after strip_emphasis the
 # asterisks are gone, but the line break the model puts after the label is not.
@@ -67,21 +72,7 @@ _RE_INSPECT = re.compile(r"\bINSPECT\b\s*\(?\s*(\d{1,2})\s*\)?", re.IGNORECASE)
 _RE_VERDICT = re.compile(r"\bVERDICT\b\s*:?\s*\(?\s*([A-Za-z]+)", re.IGNORECASE)
 # P(fake) probability, and a standalone confidence=... value.
 _RE_PFAKE = re.compile(r"P\s*\(?\s*fake\s*\)?\s*[:=]\s*([01](?:\.\d+)?|\.\d+)", re.IGNORECASE)
-_RE_PROB_ANY = re.compile(r"\b([01]?\.\d+|[01]\.0+|0|1)\b")
 _RE_CONFIDENCE = re.compile(r"conf(?:idence)?\s*[:=]?\s*([01](?:\.\d+)?|\.\d+)", re.IGNORECASE)
-
-# Reconciliation direction cues. REFUTED wins ties (an explicit "not confirmed"
-# should read as refuted, not confirmed).
-_REFUTE_CUES = (
-    "refut", "not confirm", "did not", "didn't", "does not", "doesn't",
-    "no artifact", "no anomal", "not malformed", "looks natural", "appears real",
-    "consistent with real", "clean", "failed", "rejected", "unfounded", "wrong",
-)
-_CONFIRM_CUES = (
-    "confirm", "as predicted", "as hypothesiz", "matched", "match ", "held",
-    "artifact present", "anomal", "malformed", "asymmetr", "warp", "consistent with fake",
-    "supports fake", "supported",
-)
 
 
 def _clean(text: Optional[str]) -> str:
@@ -93,36 +84,19 @@ def _search(pat: re.Pattern, text: str) -> str:
     return _clean(m.group(1)) if m else ""
 
 
-def classify_reconciliation(text: str) -> str:
-    """Map reconciliation prose onto ``confirmed`` / ``refuted`` / ``unclear``.
-
-    Convention (matches the system prompt, which frames hypotheses as fake-tests
-    like "if AI, this iris will be malformed"): CONFIRMED ⇒ the predicted artifact
-    was present ⇒ evidence toward fake; REFUTED ⇒ it was absent ⇒ evidence toward
-    real. The reward uses this direction to check that the belief moved sensibly.
-    """
-    t = text.lower()
-    if not t:
-        return UNCLEAR
-    if any(cue in t for cue in _REFUTE_CUES):
-        return REFUTED
-    if any(cue in t for cue in _CONFIRM_CUES):
-        return CONFIRMED
-    return UNCLEAR
-
-
-def _parse_pfake(belief_text: str) -> Optional[float]:
-    """Pull P(fake) out of a BELIEF_UPDATE field. Prefers an explicit
-    ``P(fake)=..`` token; falls back to the first bare probability present."""
-    m = _RE_PFAKE.search(belief_text)
-    if not m:
-        m = _RE_PROB_ANY.search(belief_text)
+def parse_finding(text: str) -> Optional[str]:
+    """The FINDING tag, or None when the turn carries no recognised one."""
+    m = _RE_FINDING.search(text)
     if not m:
         return None
-    try:
-        return max(0.0, min(1.0, float(m.group(1))))
-    except ValueError:
-        return None
+    tag = m.group(1).lower()
+    return NOT_THERE if tag.startswith("not") else tag
+
+
+def parse_pfake(text: str) -> Optional[float]:
+    """The last explicit ``P(fake)=..`` in the turn, clamped to [0, 1]."""
+    found = _RE_PFAKE.findall(text)
+    return max(0.0, min(1.0, float(found[-1]))) if found else None
 
 
 def normalize_verdict(token: str) -> Optional[str]:
@@ -147,10 +121,10 @@ class TurnEntry:
     cell: Optional[int] = None            # set for inspect (1..grid^2, unclamped here)
     verdict: Optional[str] = None         # AI | REAL, set for verdict
     confidence: Optional[float] = None    # set for verdict
-    p_fake: Optional[float] = None        # from BELIEF_UPDATE
-    reconciliation: str = UNCLEAR         # confirmed | refuted | unclear
+    p_fake: Optional[float] = None        # belongs to the final turn only
+    finding: Optional[str] = None         # artifact | clean | not_there
     observation: str = ""
-    reasoning: str = ""
+    case: str = ""
     hypothesis: str = ""
     raw: str = ""
 
@@ -186,14 +160,13 @@ def parse_turn(text: str) -> TurnEntry:
     raw_text = text
     text = strip_emphasis(text)
 
-    recon_text = _search(_RE_RECONCILE, text)
     entry = TurnEntry(
         raw=raw_text,
         observation=_search(_RE_OBSERVATION, text),
-        reasoning=_search(_RE_REASONING, text),
+        case=_search(_RE_CASE, text),
         hypothesis=_search(_RE_HYPOTHESIS, text),
-        reconciliation=classify_reconciliation(recon_text),
-        p_fake=_parse_pfake(_search(_RE_BELIEF_FIELD, text)),
+        finding=parse_finding(text),
+        p_fake=parse_pfake(text),
     )
 
     action_lines = _RE_ACTION_LINE.findall(text)
@@ -226,10 +199,9 @@ def parse_turn(text: str) -> TurnEntry:
 @dataclass
 class Trajectory:
     """Ordered accumulation of an episode's turns plus derived signals the reward
-    consumes. ``prior`` is the belief before any evidence (a neutral 0.5)."""
+    consumes."""
 
     entries: list[TurnEntry] = field(default_factory=list)
-    prior: float = 0.5
 
     def add(self, entry: TurnEntry) -> None:
         self.entries.append(entry)
@@ -251,33 +223,17 @@ class Trajectory:
     def final_confidence(self) -> Optional[float]:
         return self.final.confidence if self.answered else None
 
-    def belief_series(self) -> list[float]:
-        """P(fake) values in turn order, skipping turns that carried none."""
-        return [e.p_fake for e in self.entries if e.p_fake is not None]
-
     def final_belief(self) -> Optional[float]:
-        series = self.belief_series()
-        return series[-1] if series else None
+        """P(fake) from the verdict turn. A number written earlier never counts."""
+        return self.final.p_fake if self.answered else None
 
-    def belief_steps(self) -> list[tuple[str, float, float]]:
-        """Aligned ``(reconciliation, prev_belief, new_belief)`` triples for every
-        turn that recorded a belief. ``prev_belief`` seeds from ``prior`` for the
-        first such turn, so a single belief update is still checkable against the
-        neutral starting point."""
-        steps = []
-        prev = self.prior
-        for e in self.entries:
-            if e.p_fake is None:
-                continue
-            steps.append((e.reconciliation, prev, e.p_fake))
-            prev = e.p_fake
-        return steps
+    def findings(self) -> list[str]:
+        """Recognised FINDING tags in turn order."""
+        return [e.finding for e in self.entries if e.finding]
 
-    def reconciliations(self) -> list[str]:
-        """Reconciliation flags, one per turn that actually recorded one (i.e.
-        every non-first turn). ``unclear`` is included so gaming by omission is
-        visible to the reward."""
-        return [e.reconciliation for e in self.entries[1:]]
+    def early_belief_turns(self) -> int:
+        """Inspection turns that wrote a P(fake) despite the format forbidding it."""
+        return sum(e.p_fake is not None for e in self.entries if not e.is_terminal)
 
     def num_inspects(self) -> int:
         return sum(e.action_type == INSPECT for e in self.entries)

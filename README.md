@@ -4,8 +4,8 @@
 visual reasoning.**
 
 An agentic RL environment where a VLM investigates an image under a
-resolution/action budget — forming testable hypotheses, inspecting regions to
-confirm or refute them, and committing a verdict — trained so that *reasoning is
+resolution/action budget — forming testable hypotheses, inspecting regions,
+recording what each one shows, and weighing the findings into a verdict — trained so that *reasoning is
 the only efficient path to reward*. The task: decide whether an image is a real
 photograph or AI-generated. The point: a reward that is **mechanically
 verifiable end to end — no LLM judge anywhere.**
@@ -14,13 +14,12 @@ verifiable end to end — no LLM judge anywhere.**
 > [`results/reward_failure_history.md`](results/reward_failure_history.md) for the
 > four iterations it took to get a signal that is both *faithful* and *learnable*.
 
-![One investigative episode: the agent starts on a low-resolution overview, spends its inspect budget to sharpen 4×4 cells, commits a falsifiable hypothesis before each reveal, and reconciles it afterward.](docs/trajectory_demo.gif)
+![One investigative episode: the agent starts on a low-resolution overview, spends its inspect budget to sharpen 4×4 cells, commits a falsifiable hypothesis before each reveal.](docs/trajectory_demo.gif)
 
-*A single episode on a Qwen2.5-VL-32B policy. The overview is deliberately
-unresolvable — each `INSPECT` sharpens one cell, and the numbered badges are the
-inspect order. The right panel is the structured block the model emitted; the
-reward reads only its machine-checkable fields (`P(fake)`, reconciliation
-direction, verdict, confidence), never the prose. Per-turn stills are in
+*A single episode on a Qwen2.5-VL-32B policy, **recorded with the previous turn
+format** (reconciliation tags and a running `P(fake)`). The overview is
+deliberately unresolvable — each `INSPECT` sharpens one cell, and the numbered
+badges are the inspect order. Per-turn stills are in
 [`docs/frames/`](docs/frames). Regenerate with `python tools/traces_to_demo.py &&
 python tools/make_demo_gif.py --frames`.*
 
@@ -42,20 +41,26 @@ scored for eloquence.
 | `INSPECT <n>` | reveal grid cell *n* (1–16, a 4×4 grid) at high resolution — the only information-acquisition action; costs budget |
 | `VERDICT <AI\|REAL> confidence=<c>` | commit and end the episode |
 
-### Predict-then-verify (the locked invariant)
+### Evidence ledger (the turn format)
 
-Every turn is one structured block. The **hypothesis is committed before the
-reveal**; the reveal is reconciled against it on the next turn. Predict → observe,
-never observe → narrate.
+Every turn is one structured block. Inspection turns record what was seen and
+aim the next look; **no probability is written until the final turn**, where the
+agent lays out the findings and judges them once. The hypothesis is still
+committed before each reveal.
 
 ```
-RECONCILIATION: CONFIRMED/REFUTED — did the last reveal match my hypothesis?   (post)
-BELIEF_UPDATE:  P(fake)=0.75 because …                                          (post)
-OBSERVATION:    what I perceive at current resolution                           (pre)
-REASONING:      why this region matters / my uncertainty                        (pre)
-HYPOTHESIS:     if AI, the left iris in cell 6 will be malformed                (pre)
-ACTION:         INSPECT 6   |   VERDICT AI confidence=0.85
+inspection turn                          final turn
+OBSERVATION: what the last crop shows    OBSERVATION: …
+FINDING:     ARTIFACT|CLEAN|NOT THERE    FINDING:     …
+HYPOTHESIS:  what I expect next          CASE:        each cell and how much it counts
+ACTION:      INSPECT 7                   P(fake)=0.85
+                                         ACTION:      VERDICT AI confidence=0.85
 ```
+
+(The first turn has no `FINDING`: nothing has been revealed yet.) This replaced a
+format that asked for `P(fake)` every turn, where the verdict matched the
+first-inspection belief 80.1% of the time. Whether the new format reduces that
+anchoring has **not been measured yet**.
 
 ## The verifiable reward
 
@@ -64,12 +69,10 @@ Every term is a mechanical function of the trajectory + ground-truth label
 
 ```
 R = +1.00·verdict_correct        final label vs ground truth
-    +0.80·belief_brier           1 − 2(P(fake) − y)², a proper scoring rule on the final belief
-    +0.30·verdict_consistency    the final call follows the accumulated evidence
+    +0.80·belief_brier           1 − 2(P(fake) − y)², a proper scoring rule on the final turn's P(fake)
+    +0.30·verdict_consistency    the verdict agrees with that P(fake)
     −0.05·per_inspect            budget pressure → hypothesis-driven, not exhaustive
     −1.00·no_answer
-     0.00·belief_coherence       retired: the tags did not mean what it assumed (run 2)
-     0.00·prediction_tracking    retired: paid for always writing CONFIRMED (run 1)
      0.00·confident_wrong        retired: charging confidence only when wrong makes 0 optimal
 ```
 
@@ -77,8 +80,11 @@ Confidence is graded by Brier alone. Being proper, it is maximised by stating
 one's true belief, so neither hedging nor overclaiming can profit.
 
 `verdict_correct` dominates so process credit can never rescue a confidently-wrong
-episode. The reward reads only numeric beliefs and reconciliation *direction* —
-never prose — so boilerplate reasoning earns nothing. Full rationale + the
+episode. The reward reads only the final `P(fake)`, the verdict and the action count —
+never prose — so boilerplate reasoning earns nothing. Eval additionally reports
+the Brier and ignorance (log) scores of `P(fake)`, and how often an AI verdict
+has no `ARTIFACT` finding behind it.
+Full rationale + the
 reward-hacking surface: [`results/reward_failure_history.md`](results/reward_failure_history.md).
 
 ## Difficulty (two honest axes, plus one breakdown)
@@ -102,7 +108,7 @@ below.
 |---|---|---|
 | −1 | **Substrate gate** — ceiling ≥0.85, floor ≈chance | `tools/ceiling_probe.py` |
 | 0 | Baseline eval (zero-shot pass rate per degradation) | `eval/harness.py` |
-| 1 | **SFT** — teach the pre/post format from distilled traces | `training/sft.py` |
+| 1 | **SFT** — teach the turn format from distilled traces | `training/sft.py` |
 | 1.5 | **GRPO gate** — do groups of rollouts actually disagree? | `tools/group_variance_probe.py` |
 | 2 | **GRPO** — online RL vs the verifiable reward, KL-anchored to SFT | `training/grpo.py` |
 | 3 | **Verification** — prove the gains are real (below) | `eval/harness.py` |

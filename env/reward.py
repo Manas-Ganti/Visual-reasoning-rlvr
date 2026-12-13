@@ -3,45 +3,26 @@
 Every term below is a mechanical function of the structured trajectory
 (``env/trajectory.py``) and the ground-truth label. There is **no LLM judge**
 anywhere, and the *prose* the agent writes is never scored for quality — only the
-labelled fields (belief numbers, reconciliation direction, the committed verdict
-and confidence) are read. Eloquence, detail, and length earn nothing.
+labelled fields (final P(fake), the committed verdict and confidence, the action
+count) are read. Eloquence, detail, and length earn nothing.
 
 The design intent, and the tension worth understanding before touching the
 weights:
 
 * ``verdict_correct`` carries the dominant weight so a right answer always beats a
   wrong one no matter how pretty the trajectory around it.
-* ``verdict_consistency`` rewards the *process* — that the final call follows from
-  the accumulated evidence rather than contradicting it. It is ungated (it applies
-  even to wrong answers) on purpose: it shapes *how* the agent reasons, and is
-  deliberately weaker than ``verdict_correct`` so it can never make a
-  confidently-wrong episode look good.
-* ``belief_coherence`` is now weighted **0.0**. It paid for P(fake) moving the way
-  the RECONCILIATION tag implied, but the policy and the term disagreed about what
-  the tag meant: run 2 wrote CONFIRMED to mean "I checked this" and then sensibly
-  lowered its estimate, 60.5% of the time. The term read that as incoherent and
-  penalised it. A process term that punishes correct reasoning is worse than no
-  process term, so it is off until the rewritten prompt is shown to have fixed the
-  tag's meaning.
-* ``belief_brier`` scores the FINAL P(fake) with a proper scoring rule. The agent
-  writes a calibrated probability every turn and, before this term existed, the
-  reward read only the binary verdict — so honest uncertainty paid nothing. GRPO
-  run 1 stated ~0.95 confidence on essentially every episode while scoring 53%.
-  Being proper, the term cannot be gamed by overstating: it is maximised by
-  reporting one's actual belief.
-* ``prediction_tracking`` is now weighted **0.0**. It paid for the fraction of
-  reconciliations marked CONFIRMED, which an agent maxes by always writing
-  CONFIRMED — and run 1 did exactly that, 91% of the time, mostly while the
-  belief moved the other way. The honest cross-check on whether predictions land
-  on real artifacts lives in the eval evidence slice, never in this hot loop.
+* ``belief_brier`` scores the final P(fake) with a proper scoring rule, so it is
+  maximised by reporting one's actual belief.
+* ``verdict_consistency`` pays for the verdict agreeing with that P(fake). It does
+  NOT count FINDING tags: evidence here is asymmetric (one artifact can outweigh
+  many clean cells), so a majority vote over findings would punish correct
+  reasoning. It is ungated and deliberately weaker than ``verdict_correct``.
 * ``action_cost`` makes exhaustive looking unprofitable, forcing hypothesis-driven
-  inspection. ``confident_wrong`` penalizes miscalibration so the agent learns to
-  hedge on genuinely indistinguishable images instead of guessing loudly, and is
-  scaled up for a wrong REAL: finding an artifact proves AI, whereas finding none
-  across cells that were never opened proves very little, so the two verdicts are
-  not equally defensible on the same evidence.
+  inspection. ``confident_wrong`` is weighted 0.0 (see ``RewardConfig``).
 
-The documented failure history that motivated this shape lives in
+The ``belief_coherence`` and ``prediction_tracking`` terms of the previous turn
+format are gone: they read per-turn beliefs and reconciliation tags, which no
+longer exist. The documented failure history is in
 ``results/reward_failure_history.md``.
 """
 
@@ -49,9 +30,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from env.trajectory import AI, CONFIRMED, REAL, REFUTED, UNCLEAR, Trajectory
+from env.trajectory import AI, REAL, Trajectory
 
-_EPS = 0.02  # belief movements smaller than this count as "held steady"
+_EPS = 0.02  # a P(fake) this close to 0.5 takes no side
 
 
 @dataclass
@@ -67,23 +48,7 @@ class RewardConfig:
     # was 0.352, worse than always saying 0.5. Doubled, and it now carries ALL the
     # confidence pressure (c_confident_wrong is 0.0, below).
     w_belief_brier: float = 0.80       # proper scoring rule on the FINAL P(fake)
-    # Was 0.30, now off. It asks whether P(fake) moved in the direction the
-    # RECONCILIATION tag implies — sound in principle, but the tag did not mean
-    # what the term assumed. In GRPO run 2, 60.5% of CONFIRMED reconciliations
-    # were followed by the belief going DOWN: the policy wrote CONFIRMED to mean
-    # "I verified what I saw", then correctly lowered its estimate. This term
-    # scored 1,367 of those as incoherent, so ten hours of GRPO were spent
-    # pushing against correct belief updating. The prompt now defines the three
-    # tags against the fake-hypothesis explicitly; re-enable this term only once
-    # a run shows the policy using them that way (coherence well above run 2's
-    # 29%), or it will mistrain again.
-    w_belief_coherence: float = 0.0    # beliefs move sensibly given reconciliations
-    w_verdict_consistency: float = 0.30  # final call follows accumulated evidence
-    # Was 0.10, now off. It pays for the *fraction* of reconciliations marked
-    # CONFIRMED, and its own docstring admits always-CONFIRMED maxes it. Run 1
-    # took the bait: 91% of reconciliations were CONFIRMED, most of them while
-    # the belief moved the other way. It was paying for a verbal tic.
-    w_prediction_tracking: float = 0.0
+    w_verdict_consistency: float = 0.30  # verdict agrees with the final P(fake)
 
     # Cost / penalty terms (subtracted)
     c_action: float = 0.05             # per inspect — budget pressure
@@ -113,85 +78,23 @@ class RewardConfig:
 # (unweighted); ``compute_episode_reward`` applies the weights.
 # --------------------------------------------------------------------------- #
 
-def _expected_direction(reconciliation: str) -> int:
-    """Belief direction a reconciliation implies. Hypotheses are framed as
-    fake-tests (see the system prompt), so a CONFIRMED artifact pushes P(fake)
-    up (+1), a REFUTED one pushes it down (-1), and UNCLEAR implies no move (0)."""
-    if reconciliation == CONFIRMED:
-        return +1
-    if reconciliation == REFUTED:
-        return -1
-    return 0
-
-
-def belief_coherence_score(traj: Trajectory) -> float:
-    """[0,1]: did P(fake) move in the direction the agent's own reconciliations
-    imply? Full credit when the sign of the belief change matches the expected
-    direction; half credit when the belief held steady despite a directional
-    reconciliation; zero when it moved the *wrong* way (incoherent) or drifted
-    with no reconciled reason. Returns 0 when the agent recorded no beliefs at
-    all (there is nothing coherent to reward)."""
-    steps = traj.belief_steps()
-    if not steps:
-        return 0.0
-    total = 0.0
-    for reconciliation, prev, new in steps:
-        delta = new - prev
-        expected = _expected_direction(reconciliation)
-        if expected != 0:
-            if (delta > _EPS and expected > 0) or (delta < -_EPS and expected < 0):
-                total += 1.0
-            elif abs(delta) <= _EPS:
-                total += 0.5              # held steady — weakly coherent
-            # else: moved against its own evidence -> 0
-        else:  # UNCLEAR reconciliation: belief should not lurch without a reason
-            total += 1.0 if abs(delta) <= _EPS else 0.0
-    return total / len(steps)
-
-
 def verdict_consistency_score(traj: Trajectory) -> float:
-    """[0,1]: does the final verdict follow from the trajectory rather than
-    contradict it? Two mechanical checks, averaged over whichever are available:
-    (a) the final belief agrees with the verdict (P(fake)>0.5 ⇒ AI); (b) the net
-    reconciliation evidence agrees with the verdict (more CONFIRMED-than-REFUTED
-    ⇒ AI). If neither check has signal, an answered episode gets a neutral 0.5;
-    an unanswered one gets 0."""
+    """[0,1]: does the verdict follow from the final P(fake)? 1 if they agree
+    (P(fake)>0.5 ⇒ AI), 0 if they contradict, 0.5 if there is no P(fake) or it
+    takes no side, and 0 for an unanswered episode."""
     if not traj.answered:
         return 0.0
-    verdict_is_ai = traj.final_verdict == AI
-    checks: list[bool] = []
-
-    final_belief = traj.final_belief()
-    if final_belief is not None and abs(final_belief - 0.5) > _EPS:
-        checks.append((final_belief > 0.5) == verdict_is_ai)
-
-    net = sum(_expected_direction(r) for r in traj.reconciliations())
-    if net != 0:
-        checks.append((net > 0) == verdict_is_ai)
-
-    if not checks:
+    p = traj.final_belief()
+    if p is None or abs(p - 0.5) <= _EPS:
         return 0.5
-    return sum(1.0 for c in checks if c) / len(checks)
-
-
-def prediction_tracking_score(traj: Trajectory) -> float:
-    """[0,1] SOFT: fraction of reconciliations the agent marked CONFIRMED — i.e.
-    how often its pre-action hypotheses were borne out. Deliberately game-able
-    (always-CONFIRMED maxes it), which is why its weight is small and the real
-    check lives in the eval evidence slice. UNCLEAR reconciliations count against
-    it, discouraging vague non-predictions."""
-    recons = traj.reconciliations()
-    if not recons:
-        return 0.0
-    return sum(r == CONFIRMED for r in recons) / len(recons)
+    return 1.0 if (p > 0.5) == (traj.final_verdict == AI) else 0.0
 
 
 def belief_brier_score(traj: Trajectory, ground_truth: str) -> float:
     """[-1, 1]: a proper scoring rule on the FINAL P(fake).
 
-    The policy writes a calibrated probability every turn and the rest of the
-    reward ignores it, scoring only the binary verdict. That leaves honest
-    uncertainty entirely unpaid: in run 1 the policy stated ~0.95 confidence on
+    Scoring only the binary verdict leaves honest uncertainty entirely unpaid:
+    in run 1 the policy stated ~0.95 confidence on
     essentially every episode while scoring 53%, and no term made that expensive.
 
     Scored as ``1 - 2(p - y)^2`` so a confident correct call earns +1, a hedge at
@@ -246,9 +149,7 @@ def compute_episode_reward(
         b["verdict_correct"] = 0.0
 
     b["belief_brier"] = cfg.w_belief_brier * belief_brier_score(traj, ground_truth)
-    b["belief_coherence"] = cfg.w_belief_coherence * belief_coherence_score(traj)
     b["verdict_consistency"] = cfg.w_verdict_consistency * verdict_consistency_score(traj)
-    b["prediction_tracking"] = cfg.w_prediction_tracking * prediction_tracking_score(traj)
     b["action_cost"] = -cfg.c_action * traj.num_inspects()
     b["confident_wrong"] = confident_wrong_penalty(traj, ground_truth, cfg)
     b["no_answer"] = 0.0 if traj.answered else -cfg.no_answer_penalty

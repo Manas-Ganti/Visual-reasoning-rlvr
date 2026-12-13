@@ -4,7 +4,7 @@ Training / eval write one ``InvestigationEnv.get_trace`` dict per episode to a
 JSONL log (``env/trace_logger.py``). This app replays them so you can watch the
 agent's reasoning unfold — the low-res overview, the 4×4 grid, the inspect path
 numbered in visit order, and for each turn the predict-then-verify block
-(hypothesis committed *before* the reveal, reconciliation and belief update
+(hypothesis committed *before* the reveal, the finding recorded
 *after*), ending in the verdict vs ground truth and the reward breakdown.
 
 The predict-then-verify structure makes SFT-vs-RL contrast legible: a shortcutting
@@ -92,16 +92,16 @@ def render_turn(episode: dict, turn_no: int):
 
 def _panel(episode, turn, turn_no, total) -> str:
     lines = [f"### Turn {turn_no} / {total}"]
-    if turn.get("reconciliation") and turn["reconciliation"] != "unclear":
-        lines.append(f"**Reconciliation (post-reveal):** {turn['reconciliation']}")
-    if turn.get("p_fake") is not None:
-        lines.append(f"**Belief:** P(fake) = {turn['p_fake']}")
     if turn.get("observation"):
         lines.append(f"**Observation:** {turn['observation']}")
-    if turn.get("reasoning"):
-        lines.append(f"**Reasoning:** {turn['reasoning']}")
+    if turn.get("finding"):
+        lines.append(f"**Finding:** {turn['finding'].replace('_', ' ').upper()}")
     if turn.get("hypothesis"):
         lines.append(f"**Hypothesis (pre-reveal):** {turn['hypothesis']}")
+    if turn.get("case"):
+        lines.append(f"**Case:** {turn['case']}")
+    if turn.get("p_fake") is not None:
+        lines.append(f"**P(fake):** {turn['p_fake']}")
     act = turn.get("action_type", "?")
     if act == "inspect":
         act = f"INSPECT {turn.get('cell')}" + ("" if turn.get("executed") else " (rejected)")

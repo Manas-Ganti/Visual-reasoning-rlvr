@@ -19,15 +19,13 @@ from __future__ import annotations
 
 import argparse
 import re
-import statistics as st
 
 # rich draws each row as: │ │ <prompt 20> │ <completion 20> │ <reward 20> │ <adv 11> │ │
 _ROW = re.compile(r"^│ │(.{20})│(.{20})│(.{20})│(.{11})│ │$")
 _SEP = re.compile(r"^│ ├.*┤ │$")
 _STEP = re.compile(r"Step (\d+) ")
-_PFAKE = re.compile(r"P\(fake\)\s*=\s*([0-9]*\.?[0-9]+)", re.I)
 _VERDICT = re.compile(r"VERDICT\s+(AI|REAL)", re.I)
-_RECON = re.compile(r"RECONCILIATION:\s*(CONFIRMED|REFUTED|UNCLEAR)", re.I)
+_FINDING = re.compile(r"FINDING:\s*(NOT[\s_]*THERE|ARTIFACT|CLEAN)", re.I)
 
 
 def parse_log(path: str) -> list[dict]:
@@ -57,47 +55,24 @@ def parse_log(path: str) -> list[dict]:
     return out
 
 
-def beliefs(text: str) -> list[float]:
-    vals = []
-    for x in _PFAKE.findall(text):
-        try:
-            vals.append(float(x))
-        except ValueError:      # "0.7." and friends — the policy writes prose
-            pass
-    return vals
-
-
 def stats(eps: list[dict]) -> None:
-    """The two numbers that explained run 2: how fast belief falls, and whether
-    the CONFIRMED tag means what the reward assumes."""
-    paths = [beliefs(e["text"]) for e in eps]
-    paths = [p for p in paths if len(p) >= 4]
-    print(f"{len(eps)} rollouts, {len(paths)} with a belief path\n")
-
-    print("median P(fake) after N updates   (0.50 at the start)")
-    for k in range(6):
-        vals = [p[k] for p in paths if len(p) > k]
-        if len(vals) < 20:
-            break
-        print(f"  {k + 1:>2}  n={len(vals):>4}   {st.median(vals):.3f}")
-
-    up = down = flat = 0
+    """Tag mix, and AI verdicts that no ARTIFACT finding supports. Read from the
+    wrapped table text, so treat the counts as approximate."""
+    tags, ai, bare = [], 0, 0
     for e in eps:
-        p = beliefs(e["text"])
-        tags = _RECON.findall(e["text"])
-        prev = 0.5
-        for tag, val in zip(tags, p):
-            d, prev = val - prev, val
-            if tag.upper() != "CONFIRMED":
-                continue
-            up += d > 0.02
-            down += d < -0.02
-            flat += abs(d) <= 0.02
-    tot = max(up + down + flat, 1)
-    print(f"\nCONFIRMED followed by belief UP {up / tot:.1%} / DOWN {down / tot:.1%} "
-          f"/ flat {flat / tot:.1%}  (n={tot})")
-    print("  The reward reads CONFIRMED as 'artifact found, P(fake) rises'. A large")
-    print("  DOWN share means the policy reads it as 'I checked this' instead.")
+        found = [t.upper() for t in _FINDING.findall(e["text"])]
+        tags += ["NOT THERE" if t.startswith("NOT") else t for t in found]
+        verdicts = _VERDICT.findall(e["text"])
+        if verdicts and verdicts[-1].upper() == "AI":
+            ai += 1
+            bare += "ARTIFACT" not in found
+    print(f"{len(eps)} rollouts\n")
+    if not tags:
+        print("No FINDING tags: this log predates the evidence-ledger format.")
+        return
+    for tag in ("ARTIFACT", "CLEAN", "NOT THERE"):
+        print(f"  {tag:<10} {tags.count(tag):>6}  {tags.count(tag) / max(len(tags), 1):>6.1%}")
+    print(f"\nAI verdicts with no ARTIFACT finding  {bare / max(ai, 1):.1%}  (n={ai})")
 
 
 def main() -> None:

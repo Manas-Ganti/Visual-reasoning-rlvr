@@ -119,14 +119,14 @@ def blocks(ep, t) -> list[tuple]:
     """The panel as (kind, caption, payload) blocks, so height can be measured
     before anything is drawn. Every field is rendered in full."""
     out = [("title", None, f"Turn ?"), ("sub", None, f"ground truth: {ep['ground_truth']}")]
-    if t.get("reconciliation") and t["reconciliation"] != "unclear":
-        out.append(("recon", "RECONCILIATION", t["reconciliation"].upper()))
-    if t.get("p_fake") is not None:
-        out.append(("belief", "BELIEF", float(t["p_fake"])))
-    for label in ("observation", "reasoning", "hypothesis"):
+    if t.get("finding"):
+        out.append(("finding", "FINDING", t["finding"].replace("_", " ").upper()))
+    for label in ("observation", "hypothesis", "case"):
         if t.get(label):
             cap = {"hypothesis": "HYPOTHESIS (pre-reveal)"}.get(label, label.upper())
             out.append(("prose", cap, t[label]))
+    if t.get("p_fake") is not None:
+        out.append(("belief", "P(FAKE)", float(t["p_fake"])))
     act = t.get("action_type", "?")
     if act == "inspect":
         out.append(("action", "ACTION", (f"INSPECT {t.get('cell')}", ACCENT)))
@@ -147,7 +147,7 @@ def panel_height(bl, body) -> int:
             y += 38
         elif kind == "sub":
             y += 32
-        elif kind == "recon":
+        elif kind == "finding":
             y += 18 + 26
         elif kind == "belief":
             y += 18 + 28
@@ -183,8 +183,8 @@ def frame(ep, turn_no: int, base: Image.Image, grid_n: int, height: int) -> Imag
         elif kind == "sub":
             d.text((x, y), payload, font=font(15), fill=DIM)
             y += 32
-        elif kind == "recon":
-            col = OK if payload == "CONFIRMED" else BAD
+        elif kind == "finding":
+            col = {"ARTIFACT": BAD, "CLEAN": OK}.get(payload, DIM)
             d.text((x, y), cap, font=small, fill=DIM); y += 18
             d.text((x, y), payload, font=font(16, bold=True), fill=col); y += 26
         elif kind == "belief":
@@ -224,15 +224,12 @@ def score(ep) -> tuple:
     """Rank episodes: prefer a full, cleanly-parsed investigation."""
     turns = ep["turns"]
     ins = sum(1 for t in turns if t["action_type"] == "inspect")
-    recon = sum(1 for t in turns if t.get("reconciliation") in ("confirmed", "refuted"))
-    beliefs = [t["p_fake"] for t in turns if t.get("p_fake") is not None]
-    moved = len(set(beliefs)) > 1
-    clean = sum(
-        _clean_field(t.get(k, "")) for t in turns for k in ("observation", "reasoning", "hypothesis")
-    )
-    total = sum(bool(t.get(k)) for t in turns for k in ("observation", "reasoning", "hypothesis"))
+    tagged = sum(1 for t in turns if t.get("finding"))
+    fields = ("observation", "hypothesis", "case")
+    clean = sum(_clean_field(t.get(k, "")) for t in turns for k in fields)
+    total = sum(bool(t.get(k)) for t in turns for k in fields)
     all_clean = clean == total and total > 0
-    return (ep["correct"], ins >= 3, all_clean, recon >= 2, moved, clean, ins)
+    return (ep["correct"], ins >= 3, all_clean, tagged >= 2, clean, ins)
 
 
 def main():

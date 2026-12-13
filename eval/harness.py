@@ -5,6 +5,8 @@ deliverables:
 
 1. **Pass rate × degradation × budget** — the difficulty-calibration grid. Lets
    you state "to target this model at ~50% pass, use degradation Y at budget k".
+   Alongside accuracy: **Brier** and **ignorance** scores of the final P(fake),
+   and a ledger report (FINDING tags, verdicts the findings do not support).
 2. **Calibration curve** — bucket verdicts by stated confidence; does 0.8 mean
    right ~80% of the time?
 3. **Base vs policy** — accuracy delta + McNemar significance on paired items.
@@ -36,6 +38,7 @@ Two ways to spend a multi-GPU node:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 
@@ -43,6 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from env.environment import InvestigationEnv
 from env.reward import RewardConfig
+from env.trajectory import ARTIFACT, CLEAN, NOT_THERE
 from training import common
 from training import vllm_backend
 
@@ -66,7 +70,80 @@ def compute_metrics(results: list[dict]) -> dict:
         "f1": 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0,
         "avg_inspects": sum(r["inspects_used"] for r in results) / n,
         "answer_rate": sum(r["answered"] for r in results) / n,
+        **probability_scores(results),
     }
+
+
+# Ignorance is unbounded at 0 and 1, so P(fake) is clipped before the log.
+P_CLIP = 0.01
+
+
+def probability_scores(results: list[dict]) -> dict:
+    """Proper scores of the final P(fake); lower is better for both.
+
+    ``brier`` is the textbook (p - y)^2, not the reward's 1 - 2(p - y)^2.
+    ``ignorance`` is -log2 of the probability given to the true class, in bits.
+    Always saying 0.5 scores brier 0.25 and ignorance 1.0. Episodes with no
+    P(fake) are left out, so read both next to ``p_fake_coverage``.
+    """
+    pairs = [(r["p_fake"], float(r["ground_truth"] == "AI"))
+             for r in results if r.get("p_fake") is not None]
+    m = len(pairs)
+    if not m:
+        return {"brier": None, "ignorance": None, "p_fake_coverage": 0.0}
+    clipped = [(min(1 - P_CLIP, max(P_CLIP, p)), y) for p, y in pairs]
+    return {
+        "brier": sum((p - y) ** 2 for p, y in pairs) / m,
+        "ignorance": sum(-math.log2(p if y else 1 - p) for p, y in clipped) / m,
+        "p_fake_coverage": m / len(results),
+    }
+
+
+def evidence_report(results: list[dict]) -> dict:
+    """Does the verdict follow from the findings, or was it decided without them?
+
+    ``ai_without_artifact`` is the anchoring signal: an AI verdict although no
+    inspected cell was tagged ARTIFACT. ``first_finding_agreement`` is how often
+    the verdict matches the first ARTIFACT/CLEAN tag. ``early_p_fake`` is the
+    share of episodes that wrote a number before the final turn.
+    """
+    tags = [t for r in results for t in r.get("findings", [])]
+    ai = [r for r in results if r["predicted"] == "AI"]
+    real = [r for r in results if r["predicted"] == "REAL"]
+    firsts = []
+    for r in results:
+        first = next((t for t in r.get("findings", []) if t != NOT_THERE), None)
+        if first and r["predicted"] in ("AI", "REAL"):
+            firsts.append((first == ARTIFACT) == (r["predicted"] == "AI"))
+
+    def share(hits, total):
+        return hits / total if total else None
+
+    return {
+        **{t: share(tags.count(t), len(tags)) for t in (ARTIFACT, CLEAN, NOT_THERE)},
+        "ai_without_artifact": share(sum(ARTIFACT not in r.get("findings", []) for r in ai), len(ai)),
+        "real_with_artifact": share(sum(ARTIFACT in r.get("findings", []) for r in real), len(real)),
+        "first_finding_agreement": share(sum(firsts), len(firsts)),
+        "early_p_fake": share(sum(bool(r.get("early_p_fake")) for r in results), len(results)),
+    }
+
+
+def _fmt(x) -> str:
+    return "n/a" if x is None else f"{x:.3f}"
+
+
+def _print_scores(title, grid):
+    print(f"\n=== {title}: final P(fake) scores (lower is better; always-0.5 = "
+          f"brier 0.250, ignorance 1.000) ===")
+    for (deg, budget), m in sorted(grid.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        print(f"  budget {budget} {deg:<16} brier {_fmt(m['brier'])}  "
+              f"ignorance {_fmt(m['ignorance'])} bits  coverage {m['p_fake_coverage']:.1%}")
+
+
+def _print_evidence(title, results):
+    print(f"\n=== {title}: evidence ledger ===")
+    for name, value in evidence_report(results).items():
+        print(f"  {name:<24} {_fmt(value)}")
 
 
 def mcnemar(base: list[dict], policy: list[dict]) -> dict:
@@ -124,6 +201,10 @@ def rollout_set(policy, env_factory, jobs, max_turns, batch_episodes=1, logger=N
 
     def on_episode(env, res):
         res["inspected_cells"] = sorted(env.state["inspected_cells"])
+        traj = env.state["trajectory"]
+        res["p_fake"] = traj.final_belief()
+        res["findings"] = traj.findings()
+        res["early_p_fake"] = traj.early_belief_turns() > 0
         if logger is not None:
             logger.log(env.get_trace(phase=phase), force=True)
 
@@ -361,7 +442,9 @@ def main():
     _print_grid("Policy", policy_grid)
     # Reported on the reference config (first degradation × first budget) — the
     # same rollouts the calibration curve reads, so this costs no extra passes.
+    _print_scores("Policy", policy_grid)
     _print_class_breakdown("Policy", reference)
+    _print_evidence("Policy", reference)
     _print_per_generator("Policy", per_generator(reference, probe.records))
     if base_grid:
         _print_grid("Base", base_grid)
@@ -372,7 +455,9 @@ def main():
         print(f"  base-only-correct={test['b']} policy-only-correct={test['c']} p={p}")
         print(f"  accuracy delta: "
               f"{policy_grid[(d0, b0)]['accuracy'] - base_grid[(d0, b0)]['accuracy']:+.3f}")
+        _print_scores("Base", base_grid)
         _print_class_breakdown("Base", paired_base)
+        _print_evidence("Base", paired_base)
         _print_per_generator("Base", per_generator(paired_base, probe.records))
 
     print(f"\n=== Calibration curve ({degradations[0]}, budget {budgets[0]}) ===")

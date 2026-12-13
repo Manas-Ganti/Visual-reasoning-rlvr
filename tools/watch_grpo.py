@@ -23,7 +23,7 @@ from training import common  # noqa: E402
 _VERDICT = re.compile(r"VERDICT\s+(AI|REAL)", re.I)
 _CONF = re.compile(r"confidence\s*=\s*([01](?:\.\d+)?|\.\d+)", re.I)
 _PFAKE = re.compile(r"P\(fake\)\s*=\s*([01](?:\.\d+)?|\.\d+)", re.I)
-_RECON = re.compile(r"RECONCILIATION[:\*\s]*([A-Za-z]+)")
+_FINDING = re.compile(r"FINDING[:\*\s]*(NOT[\s_]*THERE|ARTIFACT|CLEAN)", re.I)
 _INSPECT = re.compile(r"\bINSPECT\s+\d+", re.I)
 _LOOP = re.compile(r"apolog|misunderstand|corrected version|Final Correction|let me clarify", re.I)
 
@@ -32,29 +32,19 @@ def row_metrics(text: str) -> dict:
     v = _VERDICT.findall(text or "")
     conf = _CONF.findall(text or "")
     pf = [float(x) for x in _PFAKE.findall(text or "")]
-    recs = [r.upper() for r in _RECON.findall(text or "")]
-    coherent = bad = 0
-    prev = 0.5
-    for i, r in enumerate(recs):
-        if i >= len(pf):
-            break
-        want = 1 if r.startswith("CONFIRM") else (-1 if r.startswith("REFUT") else 0)
-        d = pf[i] - prev
-        prev = pf[i]
-        if want == 0:
-            continue
-        (coherent := coherent + 1) if (d > 0) == (want > 0) and abs(d) > 1e-9 else (bad := bad + 1)
+    tags = [t.upper() for t in _FINDING.findall(text or "")]
+    verdict = v[-1].upper() if v else None
     return {
         "answered": bool(v),
-        "verdict": v[-1].upper() if v else None,
+        "verdict": verdict,
         "conf": float(conf[-1]) if conf else None,
         "inspects": len(_INSPECT.findall(text or "")),
         "pfake_final": pf[-1] if pf else None,
         "saturated": bool(pf) and (pf[-1] <= 0.02 or pf[-1] >= 0.98),
-        "n_confirmed": sum(r.startswith("CONFIRM") for r in recs),
-        "n_refuted": sum(r.startswith("REFUT") for r in recs),
-        "coherent": coherent,
-        "incoherent": bad,
+        "n_artifact": tags.count("ARTIFACT"),
+        "n_tags": len(tags),
+        "bare_ai": verdict == "AI" and "ARTIFACT" not in tags,
+        "early_pfake": len(pf) > 1,
         "loop": bool(_LOOP.search(text or "")),
     }
 
@@ -107,8 +97,9 @@ def main() -> None:
     print(f"  mean confidence   {a.conf.dropna().mean():.2f}   <- 0.97 means it never hedges")
     print(f"  belief saturated  {a.saturated.mean():.0%}   (P(fake) at 0.0 or 1.0)")
     print(f"  inspects/episode  {a.inspects.mean():.2f}   <- 4.0 means the budget is always spent")
-    print(f"  CONFIRMED share   {a.n_confirmed.sum() / max(a.n_confirmed.sum() + a.n_refuted.sum(), 1):.0%}")
-    print(f"  belief coherent   {a.coherent.sum() / max(a.coherent.sum() + a.incoherent.sum(), 1):.0%}")
+    print(f"  ARTIFACT share    {a.n_artifact.sum() / max(a.n_tags.sum(), 1):.0%}   (of FINDING tags)")
+    print(f"  unsupported AI    {a.bare_ai.sum() / max(ai, 1):.0%}   (AI verdicts with no ARTIFACT finding)")
+    print(f"  early P(fake)     {a.early_pfake.mean():.0%}   (format says final turn only)")
     print(f"  loops             {a.loop.mean():.0%}")
     if rew:
         print(f"  mean reward       {a[rew].mean():+.3f}   positive {(a[rew] > 0).mean():.0%}")

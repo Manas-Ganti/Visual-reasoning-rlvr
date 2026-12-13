@@ -44,13 +44,14 @@
 #   sbatch --mail-user=you@vt.edu scripts/arc_infer.slurm
 
 set -euo pipefail
-# EVAL_BACKEND=hf (JOB=eval only): one HF replica per GPU in the training env, so
-# the whole adapter is applied. vLLM drops part of these adapters and now refuses them.
+# EVAL_BACKEND=hf (JOB=eval or distill): one HF replica per GPU in the training
+# env. Needed for adapters (vLLM drops part of them and now refuses them) and on
+# B200, where only the training env has Blackwell kernels.
 EVAL_BACKEND="${EVAL_BACKEND:-vllm}"
 case "$EVAL_BACKEND" in
   vllm) ARC_STAGE_ENV="$HOME/miniconda3/envs/vrr" ;;        # VRR_ENV overrides
   hf)   ARC_STAGE_ENV="$HOME/.conda/envs/vrr-train"         # -b200 on B200, see arc_env.sh
-        [ "${JOB:-eval}" = eval ] || { echo "EVAL_BACKEND=hf only supports JOB=eval" >&2; exit 1; } ;;
+        case "${JOB:-eval}" in eval|distill) ;; *) echo "EVAL_BACKEND=hf only supports JOB=eval or distill" >&2; exit 1 ;; esac ;;
   *) echo "EVAL_BACKEND must be vllm or hf" >&2; exit 1 ;;
 esac
 # SLURM copies the batch script to its spool dir, so ${BASH_SOURCE[0]} does NOT
@@ -115,10 +116,16 @@ case "$JOB" in
     # SEED/APPEND accumulate traces across passes: episodes are sampled, so a
     # second pass over the same images explores different trajectories. Needed
     # whenever the keep rate is low enough that one pass underfeeds SFT.
-    "$PY" data/build_sft_traces.py \
-      --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" \
+    if [ "$EVAL_BACKEND" = hf ]; then
+      run_distill=(arc_torchrun data/build_sft_traces.py --backend hf)
+    else
+      run_distill=("$PY" data/build_sft_traces.py --backend vllm --tensor-parallel-size "$TP")
+    fi
+    "${run_distill[@]}" \
+      --model "$MODEL" \
       --batch-episodes "$BATCH_EPISODES" ${LIMIT:+--limit "$LIMIT"} \
       --seed "${SEED:-0}" ${APPEND:+--append} \
+      --out "$TRACES" ${NO_HINT:+--no-hint} \
       ${DUMP_FAILURES:+--dump-failures "$DUMP_FAILURES"} \
       ${MAX_NEW_TOKENS:+--max-new-tokens "$MAX_NEW_TOKENS"} \
       ${MAX_INSPECTS:+--max-inspects "$MAX_INSPECTS"} \

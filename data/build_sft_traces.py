@@ -2,7 +2,7 @@
 
 For each training image we tell the base model the correct answer up front and
 ask it to *conduct* a convincing, well-formatted investigation that lands on it —
-committing a hypothesis before each inspect and reconciling after. The model
+recording a finding after each reveal and weighing them only at the end. The model
 still drives the real environment (it must choose cells and read the actual
 reveals), so the demonstrations are grounded, not fabricated. We keep a trace
 only if every turn parses into the required format AND the final verdict matches
@@ -60,14 +60,15 @@ TEACHER_HINT = (
     "INSTRUCTOR NOTE (not part of the record): the ground-truth label for this "
     "image is {truth}. Produce a *genuine* investigation that a careful analyst "
     "would run to reach {truth}: inspect the cells most likely to be decisive, "
-    "commit a testable HYPOTHESIS before each inspect, and RECONCILE honestly "
-    "after each reveal. Keep P(fake) moving consistently with what you observe, "
-    "and finish with ACTION: VERDICT {truth} confidence=<your calibrated value>. "
+    "commit a testable HYPOTHESIS before each inspect, and tag each FINDING by "
+    "what the cell actually shows, even when it cuts against {truth}. Write "
+    "P(fake) only in your final turn, after the CASE, and finish with "
+    "ACTION: VERDICT {truth} confidence=<your calibrated value>. "
     "\n\n"
-    "CRITICAL — your numbers must be reachable WITHOUT this note. You know the "
+    "CRITICAL — your case must be reachable WITHOUT this note. You know the "
     "answer; the analyst reading your trace does not, and the model trained on it "
-    "will never be told. Every P(fake) you write, including the last one, must "
-    "follow from the evidence you actually uncovered, not from this note. "
+    "will never be told. Your CASE and P(fake) must follow from the evidence you "
+    "actually uncovered, not from this note. "
     "\n"
     "The two conclusions are NOT symmetric. You inspect at most {budget} of 16 "
     "cells. Concluding AI means you FOUND an artifact — one clear artifact you "
@@ -130,6 +131,10 @@ def main():
                          "different seed yields different trajectories over the same "
                          "images — the cheapest way to raise trace count when the keep "
                          "rate is low. Combine with --append.")
+    ap.add_argument("--no-hint", action="store_true",
+                    help="Do not reveal the label to the teacher. Fewer traces survive the "
+                         "correct-verdict filter, but their reasoning was not written "
+                         "toward a known answer.")
     ap.add_argument("--dump-failures", default=None, metavar="PATH",
                     help="Write rejected episodes here (capped at --dump-limit) with the "
                          "reason and their raw turns. A keep rate is a symptom; the "
@@ -154,6 +159,8 @@ def main():
             "Pick one: vLLM tensor parallelism OR torchrun rank sharding. Run the vLLM "
             "backend as a single process (--tensor-parallel-size N), or drop --backend vllm."
         )
+
+    on_reset = None if args.no_hint else inject_teacher_hint
 
     def env_factory():
         return InvestigationEnv(
@@ -182,7 +189,7 @@ def main():
         envs = common.make_env_pool(env_factory, args.batch_episodes)
         results = common.run_episodes_batched(
             policy, envs, local_jobs, max_turns, sample=True, temperature=args.temperature,
-            max_new_tokens=args.max_new_tokens, on_reset=inject_teacher_hint, on_episode=harvest,
+            max_new_tokens=args.max_new_tokens, on_reset=on_reset, on_episode=harvest,
         )
     else:
         env = env_factory()
@@ -191,7 +198,7 @@ def main():
             ep = common.run_episode(
                 policy, env, index=index, degradation=degradation, max_turns=max_turns,
                 sample=True, temperature=args.temperature, max_new_tokens=args.max_new_tokens,
-                collect_tokens=False, on_reset=inject_teacher_hint,
+                collect_tokens=False, on_reset=on_reset,
             )
             harvest(env, ep)
             results.append(ep)

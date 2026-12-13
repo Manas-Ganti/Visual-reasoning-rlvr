@@ -1,4 +1,4 @@
-"""System grounding and the pre/post documentation format.
+"""System grounding and the evidence-ledger turn format.
 
 These strings are the single source of truth for the "rules of the game": the
 environment, the SFT trace distiller, the GRPO rollout, and the eval harness all
@@ -134,33 +134,29 @@ randomly. Look for generation artifacts: {artifacts}.
 episode. State a calibrated confidence: use a high confidence only when your \
 inspections genuinely settled the question.
 
-THE INVESTIGATION IS SEQUENTIAL AND YOU MUST PREDICT BEFORE YOU LOOK. Each turn \
-you write a structured block. Before an INSPECT you commit a testable HYPOTHESIS \
-about what the cell will show; after the reveal, on your NEXT turn, you first \
-RECONCILE what you actually saw against that hypothesis and update your belief. \
-This predict-then-verify discipline is mandatory.
+THE INVESTIGATION IS SEQUENTIAL. You build one reasoning trace across turns. Each \
+inspection turn records what the last reveal showed and states what you will look \
+for next. Do NOT estimate how likely the image is fake, and do not announce which \
+way you are leaning, until your final turn. There you lay out the whole case from \
+the findings you collected and only then judge it.
 
-HOW TO WEIGH WHAT YOU SEE. The two outcomes of an inspection are NOT equally \
+HOW TO WEIGH WHAT YOU SEE. The outcomes of an inspection are NOT equally \
 informative, and treating them as if they were is the single most common way to \
 get this wrong:
 - FINDING an artifact is strong evidence of AI. One clear artifact can settle it.
 - Finding NO artifact in a cell is WEAK evidence of REAL. You will inspect at \
 most {budget_hint} of 16 cells, so an artifact could sit in any of the cells you \
-never opened. A clean cell should move P(fake) only slightly — typically by less \
-than 0.1 — and several clean cells in a row still leave real uncertainty.
+never opened. Several clean cells still leave real uncertainty.
 - If a cell does not contain the feature you predicted, that is evidence of \
-NOTHING. You looked in the wrong place. Do not lower P(fake) for it; re-aim.
+NOTHING. You looked in the wrong place. Re-aim.
 
-So P(fake) should DRIFT DOWN SLOWLY on clean cells and can JUMP UP on a found \
-artifact. Ending near 0.0 having inspected a handful of cells and found nothing \
-is overconfident: without positive evidence of realness you cannot get far below \
-your starting uncertainty.
+A final P(fake) near 0.0 after a handful of clean cells is overconfident: without \
+positive evidence of realness you cannot get far below your starting uncertainty.
 
 You are NOT graded on how eloquent or detailed your writing is. You are graded on \
-reaching the right verdict efficiently, and on whether your beliefs move \
-sensibly given what you actually observed. Spend inspects only when a hypothesis \
-justifies them; a correct verdict with fewer inspects beats a correct verdict \
-after exhausting the budget."""
+reaching the right verdict efficiently and on how well calibrated your final \
+P(fake) is. Spend inspects only when a hypothesis justifies them; a correct \
+verdict with fewer inspects beats a correct verdict after exhausting the budget."""
 
 
 # --------------------------------------------------------------------------- #
@@ -170,44 +166,38 @@ after exhausting the budget."""
 FORMAT_SPEC_TEMPLATE = """\
 OUTPUT FORMAT — every turn is exactly one block with these labelled fields.
 
-On the FIRST turn (nothing has been revealed yet), omit RECONCILIATION and \
-BELIEF_UPDATE and start at OBSERVATION:
+FIRST turn (nothing has been revealed yet):
 
     OBSERVATION: <what you can perceive at the current resolution>
-    REASONING: <why the region you are about to inspect matters / your uncertainty>
     HYPOTHESIS: <a testable prediction, e.g. "{hypothesis_example}">
     ACTION: INSPECT <n>
 
-On EVERY LATER turn, first reconcile the previous reveal, then continue:
+EVERY LATER inspection turn, record the last reveal, then aim the next one:
 
-    RECONCILIATION: <CONFIRMED, REFUTED or UNCLEAR — see below>
-    BELIEF_UPDATE: P(fake)=<0.0-1.0> because <what moved it>
-    OBSERVATION: <what the last reveal showed / what you now perceive>
-    REASONING: <why your next step matters>
+    OBSERVATION: <what the last reveal actually shows>
+    FINDING: <ARTIFACT, CLEAN or NOT THERE>
     HYPOTHESIS: <your next testable prediction>
     ACTION: INSPECT <n>
 
-RECONCILIATION answers ONE question: did the reveal produce the AI artifact your \
-hypothesis predicted? It is not about whether your description was accurate.
+FINAL turn, when you have enough evidence or no budget left:
 
-    CONFIRMED  the predicted artifact IS there. Evidence of AI. P(fake) goes UP.
-               e.g. "CONFIRMED - the lettering is garbled nonsense."
-    REFUTED    you saw the predicted region clearly and it is CLEAN. Weak \
-evidence of REAL. P(fake) goes DOWN A LITTLE.
-               e.g. "REFUTED - the lettering is crisp and spells a real word."
-    UNCLEAR    the cell did not show the feature you predicted, or was too \
-ambiguous to judge. Evidence of NOTHING. P(fake) does NOT move.
-               e.g. "UNCLEAR - cell 10 holds shelving, not the face I predicted."
-
-Note the direction: CONFIRMED means you FOUND something and P(fake) RISES. If \
-you looked and everything seemed fine, that is REFUTED, not CONFIRMED.
-
-To finish, replace the ACTION line with a verdict (you may still write \
-RECONCILIATION / BELIEF_UPDATE first):
-
+    OBSERVATION: <what the last reveal actually shows>
+    FINDING: <ARTIFACT, CLEAN or NOT THERE>
+    CASE:
+    cell <n>: <ARTIFACT, CLEAN or NOT THERE> - <what you saw and how much it counts>
+    (one line per cell you inspected, then one sentence weighing them together)
+    P(fake)=<0.0-1.0>
     ACTION: VERDICT <AI|REAL> confidence=<0.0-1.0>
 
-Emit exactly one ACTION line and write nothing after it."""
+FINDING describes ONE cell, the one just revealed:
+
+    ARTIFACT   a generation artifact is visible in it.
+    CLEAN      you saw the predicted feature clearly and it looks right.
+    NOT THERE  the cell does not show the predicted feature, or is too ambiguous \
+to judge.
+
+Write P(fake) ONLY in the final turn. Emit exactly one ACTION line and write \
+nothing after it."""
 
 
 def system_prompt(domain: str | None = None, dataset: str | None = None,
@@ -254,18 +244,18 @@ def classify_prompt(domain: str | None = None, dataset: str | None = None) -> st
 
 INITIAL_USER_TEXT = (
     "Here is the low-resolution OVERVIEW of the image under investigation. "
-    "Fine details are intentionally blurred. Begin your predict-then-verify "
+    "Fine details are intentionally blurred. Begin your "
     "investigation. You have a budget of {budget} inspects."
 )
 
 INSPECT_RESULT_TEXT = (
     "High-resolution reveal of cell {cell}. Inspects remaining: {remaining}. "
-    "On your next turn, RECONCILE this against your hypothesis before continuing."
+    "On your next turn, record your OBSERVATION and FINDING for it before continuing."
 )
 
 BUDGET_EXHAUSTED_TEXT = (
     "You have used your entire inspect budget. You must now commit a verdict. "
-    "Reconcile your last reveal, then respond with "
+    "Write your final turn: the last FINDING, the CASE, P(fake), then "
     "ACTION: VERDICT <AI|REAL> confidence=<0.0-1.0>."
 )
 
@@ -282,7 +272,8 @@ REPEATED_INSPECT_FEEDBACK = (
 
 FINAL_TURN_TEXT = (
     "THIS IS YOUR LAST RESPONSE. The investigation ends after it, whether or not "
-    "you have answered. Commit now: ACTION: VERDICT <AI|REAL> confidence=<0.0-1.0>. "
+    "you have answered. Commit now: write CASE, P(fake)=<0.0-1.0> and "
+    "ACTION: VERDICT <AI|REAL> confidence=<0.0-1.0>. "
     "An uncertain verdict scores far better than none."
 )
 
