@@ -1,0 +1,2 @@
+grpo-batched-rollouts
+3d802c2 2026-11-24 19:35:39 -0500 eval: HF backend for adapters; vLLM refuses LoRA it would drop; LoRA excludes the vision tower
