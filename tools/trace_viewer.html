@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trace viewer</title>
+<style>
+  :root { --bg:#fff; --panel:#f5f6f8; --fg:#1b1d21; --dim:#6b7280; --line:#dfe2e7; --accent:#2563eb; --ok:#15803d; --bad:#b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --panel:#1c1f25; --fg:#e6e8eb; --dim:#8b93a1; --line:#2c313a; --accent:#60a5fa; --ok:#4ade80; --bad:#f87171; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:14px/1.55 -apple-system,system-ui,sans-serif; }
+  header { display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+  button,select,input { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  #status { color:var(--dim); margin-left:auto; }
+  main { flex:1; display:flex; min-height:0; }
+  #list { width:250px; overflow-y:auto; border-right:1px solid var(--line); }
+  .row { display:flex; gap:8px; padding:5px 10px; cursor:pointer; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .row.sel { background:var(--panel); box-shadow:inset 3px 0 var(--accent); }
+  .row span:last-child { margin-left:auto; color:var(--dim); }
+  #view { flex:1; overflow-y:auto; padding:16px 24px 60px; }
+  .wrap { max-width:860px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+  .turn { border:1px solid var(--line); border-radius:8px; margin:12px 0; padding:10px 14px; }
+  .turn h3 { margin:0 0 6px; font-size:13px; color:var(--dim); }
+  .label { display:block; margin-top:8px; font-size:11px; font-weight:700; letter-spacing:.05em; color:var(--accent); }
+  .text { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .pic { position:relative; display:inline-block; margin:8px 0; }
+  .pic img { display:block; max-width:420px; }
+  .grid { display:grid; grid-template-columns:repeat(var(--n),1fr); grid-template-rows:repeat(var(--n),1fr); width:192px; height:192px; border:1px solid var(--line); }
+  .pic .grid { position:absolute; inset:0; width:auto; height:auto; }
+  .cell { border:1px solid var(--line); display:flex; align-items:center; justify-content:center; font-size:11px; color:var(--dim); }
+  .cell.on { background:color-mix(in srgb,var(--accent) 35%,transparent); color:var(--fg); font-weight:700; }
+  #drop { margin:auto; text-align:center; color:var(--dim); padding:40px; }
+</style>
+</head>
+<body>
+<header>
+  <button id="openBtn">Open file…</button>
+  <input type="file" id="file" multiple hidden>
+  <button id="imgBtn" title="Optional: pick the folder holding the images">Images folder…</button>
+  <input type="file" id="imgs" webkitdirectory hidden>
+  <select id="fResult"><option value="">any result</option><option value="right">correct</option><option value="wrong">wrong</option></select>
+  <select id="fVerdict"><option value="">any verdict</option><option>AI</option><option>REAL</option><option value="none">no verdict</option></select>
+  <select id="fPhase"><option value="">any source</option></select>
+  <select id="fStep"><option value="">any step</option></select>
+  <input id="fText" type="search" placeholder="search text">
+  <span id="status">← → or j k to move</span>
+</header>
+<main>
+  <div id="list"></div>
+  <div id="view"><div id="drop">Drop a file here, or use <b>Open file…</b><br><br>
+    grpo_episodes.jsonl · eval_episodes.jsonl · sft_traces*.jsonl · grpo-*.out</div></div>
+</main>
+
+<script id="parser">
+// Parsing only: no DOM here, so it can be tested with node.
+const LABELS = "OBSERVATION|FINDING|HYPOTHESIS|REASONING|RECONCILIATION|BELIEF_UPDATE|CASE|ACTION";
+const ACTION_RE = /ACTION\s*:?\s*(INSPECT\s*\(?\s*\d{1,2}\s*\)?|VERDICT\s*:?\s*(?:AI|REAL)(?:\s*confidence\s*=?\s*[\d.]*\d)?)/gi;
+const plain = s => (s || "").replace(/\*\*|__/g, "");
+
+function lastMatch(re, s) { const all = [...s.matchAll(re)]; return all.length ? all[all.length - 1] : null; }
+
+// Split one model reply (or a whole flattened episode) into labelled fields.
+function fields(text) {
+  const t = plain(text);
+  const re = new RegExp("(?:\\b(" + LABELS + ")\\s*:|(P\\(fake\\))\\s*=)", "g");
+  const hits = [...t.matchAll(re)];
+  const out = [];
+  if (!hits.length || hits[0].index > 0) {
+    const head = t.slice(0, hits.length ? hits[0].index : t.length).trim();
+    if (head) out.push(["", head]);
+  }
+  hits.forEach((h, i) => {
+    const body = t.slice(h.index + h[0].length, i + 1 < hits.length ? hits[i + 1].index : t.length).trim();
+    if (body) out.push([h[1] || "P(fake)", body]);
+  });
+  return out;
+}
+
+// Cut a flattened episode after each ACTION line.
+function splitTurns(text) {
+  const t = plain(text), turns = [];
+  let from = 0;
+  for (const m of t.matchAll(ACTION_RE)) {
+    turns.push(t.slice(from, m.index + m[0].length).trim());
+    from = m.index + m[0].length;
+  }
+  if (t.slice(from).trim()) turns.push(t.slice(from).trim());
+  return turns;
+}
+
+function fromText(turnTexts) {
+  const joined = plain(turnTexts.join("\n"));
+  const cells = [...joined.matchAll(/ACTION\s*:?\s*INSPECT\s*\(?\s*(\d{1,2})/gi)].map(m => +m[1]);
+  const v = lastMatch(/VERDICT\s*:?\s*(AI|REAL)/gi, joined);
+  const c = lastMatch(/confidence\s*=\s*([01](?:\.\d+)?|\.\d+)/gi, joined);
+  return { turns: turnTexts.map(t => ({ fields: fields(t) })), cells,
+           verdict: v ? v[1].toUpperCase() : null, confidence: c ? +c[1] : null, text: joined };
+}
+
+const SKIP = new Set(["turn", "action_type", "cell", "bbox", "executed", "reward", "cum_reward", "confidence"]);
+// Reading order; fields not listed here come first.
+const ORDER = ["reconciliation", "observation", "finding", "reasoning", "hypothesis", "case", "p_fake"];
+
+// An episode record written by the environment (grpo_episodes / eval_episodes).
+function fromRecord(r) {
+  const turns = (r.turns || []).map(t => {
+    const f = [];
+    for (const [k, val] of Object.entries(t).sort((a, b) => ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]))) {
+      if (SKIP.has(k) || val === null || val === "" || val === undefined) continue;
+      if (k === "verdict" || (k === "reconciliation" && val === "unclear")) continue;
+      f.push([k === "p_fake" ? "P(fake)" : k.toUpperCase(), String(val)]);
+    }
+    let act = t.action_type || "?";
+    if (act === "inspect") act = "INSPECT " + t.cell + (t.executed === false ? "  (rejected)" : "");
+    else if (act === "verdict") act = "VERDICT " + t.verdict + (t.confidence != null ? "  confidence=" + t.confidence : "");
+    f.push(["ACTION", act]);
+    return { fields: f };
+  });
+  return {
+    id: r.episode_id, step: r.global_step, phase: r.phase, turns,
+    truth: r.ground_truth, verdict: r.prediction || null, confidence: r.confidence,
+    correct: r.correct, reward: r.total_reward, breakdown: r.reward_breakdown,
+    cells: r.inspected_cells && !r.turns ? r.inspected_cells
+         : (r.turns || []).filter(t => t.action_type === "inspect" && t.executed !== false).map(t => t.cell),
+    grid: r.grid || 4, image: r.image_path,
+    text: turns.map(t => t.fields.map(x => x[1]).join(" ")).join(" "),
+  };
+}
+
+function parseJsonLine(line, n) {
+  let r;
+  try { r = JSON.parse(line); } catch { return null; }
+  if (Array.isArray(r.actions)) {          // SFT traces: raw replies
+    return { ...fromText(r.actions), id: "trace " + (r.index ?? n), grid: 4 };
+  }
+  return Array.isArray(r.turns) ? fromRecord(r) : null;
+}
+
+// The rollout tables TRL printed into the older .out logs.
+function logParser(emit) {
+  let step = null, rows = [], reward = "", adv = "", n = 0;
+  function flush() {
+    if (rows.length) {
+      // The column is 20 characters wide, so wrapped lines are rejoined with spaces.
+      let text = rows.join(" ").replace(/\s+/g, " ");
+      text = text.replace(new RegExp("\\s+(?=(?:\\*\\*)?(?:" + LABELS + ")(?:\\*\\*)?\\s*:)", "g"), "\n");
+      const e = { ...fromText(splitTurns(text)), id: "rollout " + (++n), step, grid: 4,
+                  reward: reward === "" ? undefined : +reward, advantage: adv === "" ? undefined : +adv };
+      if (e.turns.length) emit(e);
+    }
+    rows = []; reward = ""; adv = "";
+  }
+  return {
+    line(l) {
+      const s = l.match(/╭.*Step (\d+) /);
+      if (s) { flush(); step = +s[1]; return; }
+      if (l.startsWith("│ ├") || l.startsWith("│ └")) { flush(); return; }
+      if (!l.startsWith("│ │")) return;
+      const p = l.split("│");
+      if (p.length < 7) return;
+      rows.push(p[3].trim());
+      if (!reward && p[4].trim()) reward = p[4].trim();
+      if (!adv && p[5].trim()) adv = p[5].trim();
+    },
+    end: flush,
+  };
+}
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+let all = [], shown = [], cur = 0, images = new Map();
+
+// Read line by line so a few hundred MB of log does not have to fit in one string.
+async function eachLine(file, fn) {
+  const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "", read = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const parts = (rest + value).split(/\r\n|\r|\n/);
+    rest = parts.pop();
+    parts.forEach(fn);
+    read += value.length;
+    $("status").textContent = "reading " + file.name + " " + Math.min(99, Math.round(100 * read / file.size)) + "%";
+  }
+  if (rest) fn(rest);
+}
+
+async function load(files) {
+  all = [];
+  for (const file of files) {
+    const add = e => { e.file = file.name; all.push(e); };
+    const isLog = !/\.jsonl?$/i.test(file.name);
+    const log = isLog ? logParser(add) : null;
+    let n = 0;
+    await eachLine(file, line => {
+      if (log) return log.line(line);
+      const e = line.trim() && parseJsonLine(line, n++);
+      if (e) add(e);
+    });
+    if (log) log.end();
+  }
+  const steps = [...new Set(all.map(e => e.step).filter(s => s != null))].sort((a, b) => a - b);
+  const phases = [...new Set(all.map(e => e.phase).filter(Boolean))].sort();
+  $("fPhase").replaceChildren(new Option("any source", ""), ...phases.map(x => new Option(x, x)));
+  $("fStep").replaceChildren(new Option("any step", ""), ...steps.map(s => new Option("step " + s, s)));
+  apply();
+}
+
+function apply() {
+  const r = $("fResult").value, v = $("fVerdict").value, s = $("fStep").value, ph = $("fPhase").value, q = $("fText").value.toLowerCase();
+  shown = all.filter(e =>
+    (!r || e.correct === (r === "right")) &&
+    (!v || (e.verdict || "none") === v) &&
+    (!s || String(e.step) === s) &&
+    (!ph || e.phase === ph) &&
+    (!q || e.text.toLowerCase().includes(q)));
+  cur = 0;
+  drawList();
+  draw();
+  const scored = shown.filter(e => e.correct !== undefined);
+  $("status").textContent = shown.length + " of " + all.length + " episodes" +
+    (scored.length ? " · " + Math.round(100 * scored.filter(e => e.correct).length / scored.length) + "% correct" : "");
+}
+
+function drawList() {
+  const start = Math.floor(cur / 400) * 400;
+  $("list").replaceChildren(...shown.slice(start, start + 400).map((e, k) => {
+    const i = start + k, row = el("div", "row" + (i === cur ? " sel" : ""));
+    row.append(el("span", e.correct === undefined ? "dim" : e.correct ? "ok" : "bad",
+                  e.correct === undefined ? "·" : e.correct ? "✓" : "✗"),
+               el("span", "", "#" + (i + 1) + "  " + (e.verdict || "—")),
+               el("span", "", (e.step != null ? "s" + e.step + "  " : "") + (e.reward != null ? (+e.reward).toFixed(2) : "")));
+    row.onclick = () => go(i);
+    return row;
+  }));
+  $("list").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+}
+
+function gridNode(e) {
+  const n = e.grid || 4, g = el("div", "grid");
+  g.style.setProperty("--n", n);
+  for (let c = 1; c <= n * n; c++) {
+    const order = e.cells.indexOf(c);
+    g.append(el("div", "cell" + (order >= 0 ? " on" : ""), order >= 0 ? c + " (" + (order + 1) + ")" : String(c)));
+  }
+  return g;
+}
+
+// Match on folder/name: paired datasets can reuse a file name across folders, and
+// showing the wrong picture is worse than showing none.
+function findImage(path) {
+  const parts = path.split("/"), name = parts.pop(), key = parts.pop() + "/" + name;
+  if (images.has(key)) return images.get(key);
+  return images.get(name) || null;
+}
+
+function draw() {
+  const view = $("view"), e = shown[cur];
+  if (!e) { view.replaceChildren(el("div", "dim", all.length ? "Nothing matches the filters." : "No episodes found in that file.")); return; }
+  const w = el("div", "wrap");
+  const head = el("h2", "", "Verdict " + (e.verdict || "none") + (e.confidence != null ? " (" + e.confidence + ")" : ""));
+  if (e.truth) head.append(el("span", e.correct ? "ok" : "bad", "  truth " + e.truth + (e.correct ? " ✓" : " ✗")));
+  w.append(head);
+  const meta = [e.file, e.id, e.phase, e.step != null && "step " + e.step,
+                e.reward != null && "reward " + (+e.reward).toFixed(2),
+                e.advantage != null && "advantage " + e.advantage].filter(Boolean);
+  w.append(el("div", "dim", meta.join(" · ")));
+  if (e.breakdown) w.append(el("div", "dim", Object.entries(e.breakdown).map(([k, v]) => k + " " + (+v).toFixed(2)).join(" · ")));
+  if (!e.truth) w.append(el("div", "dim", "This file does not record the true label."));
+  const src = e.image && findImage(e.image);
+  if (src) {
+    const pic = el("div", "pic"), img = el("img");
+    img.src = src;
+    pic.append(img, gridNode(e));
+    w.append(el("br"), pic);
+  } else w.append(el("div", "label", "CELLS INSPECTED (order)"), gridNode(e));
+  e.turns.forEach((t, i) => {
+    const card = el("div", "turn");
+    card.append(el("h3", "", "Turn " + (i + 1)));
+    t.fields.forEach(([k, v]) => {
+      if (k) card.append(el("span", "label", k));
+      card.append(el("div", "text", v));
+    });
+    w.append(card);
+  });
+  view.replaceChildren(w);
+  view.scrollTop = 0;
+}
+
+function go(i) { if (i >= 0 && i < shown.length) { cur = i; drawList(); draw(); } }
+
+$("openBtn").onclick = () => $("file").click();
+$("imgBtn").onclick = () => $("imgs").click();
+$("file").onchange = ev => load([...ev.target.files]);
+$("imgs").onchange = ev => {
+  images = new Map();
+  const seen = new Map();
+  for (const f of ev.target.files) {
+    const url = URL.createObjectURL(f);
+    images.set((f.webkitRelativePath || f.name).split("/").slice(-2).join("/"), url);
+    seen.set(f.name, seen.has(f.name) ? null : url);     // null: ambiguous name
+  }
+  for (const [name, url] of seen) if (url && !images.has(name)) images.set(name, url);
+  draw();
+};
+["fResult", "fVerdict", "fPhase", "fStep", "fText"].forEach(id => $(id).oninput = apply);
+document.addEventListener("dragover", ev => ev.preventDefault());
+document.addEventListener("drop", ev => { ev.preventDefault(); if (ev.dataTransfer.files.length) load([...ev.dataTransfer.files]); });
+document.addEventListener("keydown", ev => {
+  if (ev.target.matches?.("input,select")) return;
+  if (["ArrowRight", "ArrowDown", "j"].includes(ev.key)) { ev.preventDefault(); go(cur + 1); }
+  if (["ArrowLeft", "ArrowUp", "k"].includes(ev.key)) { ev.preventDefault(); go(cur - 1); }
+});
+</script>
+</body>
+</html>
