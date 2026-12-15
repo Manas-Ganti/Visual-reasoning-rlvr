@@ -55,6 +55,9 @@ def main() -> None:
     print(f"{len(rows)} traces from {path}\n")
 
     labels = _labels(args.dataset)
+    if not labels:
+        print(f"WARNING: no manifest for dataset '{args.dataset}', so the per-label section is "
+              f"empty. Pass --dataset.\n")
     parsed = [(labels.get(r["index"]), [tj.parse_turn(a) for a in r["actions"]])
               for r in rows if r.get("actions")]
     n = max(len(parsed), 1)

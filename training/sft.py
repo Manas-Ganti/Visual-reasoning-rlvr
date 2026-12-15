@@ -53,15 +53,28 @@ def load_traces(path: str) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def require_budget(traces: list[dict], max_inspects: int) -> None:
-    """Replaying with a smaller budget than the traces were distilled at answers
-    the later inspects with "budget used up" instead of an image, and states the
-    wrong budget in the system prompt."""
-    most = max((sum(parse_turn(a).action_type == INSPECT for a in t.get("actions", []))
-                for t in traces), default=0)
-    if most > max_inspects:
-        raise SystemExit(f"a trace inspects {most} cells but --max-inspects is "
-                         f"{max_inspects}; pass the budget used for distillation")
+def inspect_count(trace: dict) -> int:
+    return sum(parse_turn(a).action_type == INSPECT for a in trace.get("actions", []))
+
+
+def drop_over_budget(traces: list[dict], max_inspects: int, max_dropped: float = 0.10) -> list[dict]:
+    """Drop traces with more INSPECT actions than the budget.
+
+    The surplus action was answered with "budget used up" and the teacher then
+    gave its verdict. That replays fine, but it teaches the student to miscount its
+    budget, so those traces are removed rather than trained on. A *large* share means
+    the traces were distilled at a bigger budget than ``--max-inspects`` (the system
+    prompt would then state the wrong one), so that is refused instead.
+    """
+    kept = [t for t in traces if inspect_count(t) <= max_inspects]
+    dropped = len(traces) - len(kept)
+    if dropped:
+        print(f"dropped {dropped}/{len(traces)} traces that inspect more than "
+              f"{max_inspects} cells (the surplus inspect hit an exhausted budget)")
+    if traces and dropped / len(traces) > max_dropped:
+        raise SystemExit(f"{dropped}/{len(traces)} traces exceed --max-inspects {max_inspects}; "
+                         "pass the budget used for distillation")
+    return kept
 
 
 def replay_to_conversation(env: InvestigationEnv, trace: dict) -> dict | None:
@@ -304,7 +317,7 @@ def main():
     # Calibration first, then class balance: dropping rail-REAL traces already
     # raises the AI fraction, so balancing afterwards works from the real ratio.
     require_ledger_format(traces)
-    require_budget(traces, args.max_inspects)
+    traces = drop_over_budget(traces, args.max_inspects)
     traces = drop_overconfident_real(traces, env, args.min_real_belief)
     traces = balance_traces(traces, env, args.target_ai_frac)
     conversations = [c for t in traces if (c := replay_to_conversation(env, t))]

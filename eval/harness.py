@@ -368,8 +368,7 @@ def main():
                              shuffle=False, dataset=args.dataset,
                              overview_long_edge=args.overview_long_edge)
     test_idx = [i for i, r in enumerate(probe.records) if r.get("split") == "test"]
-    if args.limit:
-        test_idx = test_idx[: args.limit]
+    test_idx = common.limit_balanced(test_idx, probe.records, args.limit)
     common.rank0_print(
         f"Evaluating {common.resolve_model(args.model)} on {len(test_idx)} held-out test images "
         f"(budgets={budgets}, degradations={degradations}, backend={args.backend}, "

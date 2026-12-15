@@ -171,8 +171,7 @@ def main():
     probe = env_factory()
     max_turns = args.max_inspects + 3
     train_idx = [i for i, r in enumerate(probe.records) if r.get("split", "train") == "train"]
-    if args.limit:
-        train_idx = train_idx[: args.limit]
+    train_idx = common.limit_balanced(train_idx, probe.records, args.limit)
     jobs = [(i, args.degradation) for i in train_idx]
 
     common.record_run("distill", f"model={args.model} out={args.out} "

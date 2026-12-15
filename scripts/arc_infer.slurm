@@ -44,14 +44,14 @@
 #   sbatch --mail-user=you@vt.edu scripts/arc_infer.slurm
 
 set -euo pipefail
-# EVAL_BACKEND=hf (JOB=eval or distill): one HF replica per GPU in the training
+# EVAL_BACKEND=hf (JOB=eval, distill or groupvar): one HF replica per GPU in the training
 # env. Needed for adapters (vLLM drops part of them and now refuses them) and on
 # B200, where only the training env has Blackwell kernels.
 EVAL_BACKEND="${EVAL_BACKEND:-vllm}"
 case "$EVAL_BACKEND" in
   vllm) ARC_STAGE_ENV="$HOME/miniconda3/envs/vrr" ;;        # VRR_ENV overrides
   hf)   ARC_STAGE_ENV="$HOME/.conda/envs/vrr-train"         # -b200 on B200, see arc_env.sh
-        case "${JOB:-eval}" in eval|distill) ;; *) echo "EVAL_BACKEND=hf only supports JOB=eval or distill" >&2; exit 1 ;; esac ;;
+        case "${JOB:-eval}" in eval|distill|groupvar) ;; *) echo "EVAL_BACKEND=hf only supports JOB=eval, distill or groupvar" >&2; exit 1 ;; esac ;;
   *) echo "EVAL_BACKEND must be vllm or hf" >&2; exit 1 ;;
 esac
 # SLURM copies the batch script to its spool dir, so ${BASH_SOURCE[0]} does NOT
@@ -102,8 +102,13 @@ case "$JOB" in
       ${AUC:+--auc} ${ADAPTER:+--adapter "$ADAPTER"} "$@"
     ;;
   groupvar)
-    "$PY" tools/group_variance_probe.py \
-      --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" \
+    if [ "$EVAL_BACKEND" = hf ]; then
+      run_probe=(arc_torchrun tools/group_variance_probe.py --backend hf)
+    else
+      run_probe=("$PY" tools/group_variance_probe.py --backend vllm --tensor-parallel-size "$TP")
+    fi
+    "${run_probe[@]}" \
+      --model "$MODEL" \
       --batch-episodes "$BATCH_EPISODES" \
       ${ADAPTER:+--adapter "$ADAPTER"} \
       --images "${IMAGES:-32}" -G "${G:-8}" \

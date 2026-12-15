@@ -185,12 +185,24 @@ def test_sft_labels_cover_only_assistant_turns():
     assert kept == [(9, 30), (10, 31), (11, 9), (17, 40), (18, 9)]
 
 
-def test_sft_refuses_a_budget_smaller_than_the_traces():
+def test_over_budget_traces_are_dropped_unless_they_are_many():
     import pytest
 
-    from training.sft import require_budget
+    from training.sft import drop_over_budget
 
-    traces = [{"actions": [f"ACTION: INSPECT {i}" for i in range(1, 7)]}]
-    require_budget(traces, 6)
+    ok = {"actions": ["ACTION: INSPECT 1", "ACTION: VERDICT AI confidence=0.9"]}
+    over = {"actions": [f"ACTION: INSPECT {i}" for i in range(1, 8)]}
+    assert drop_over_budget([ok] * 19 + [over], 6) == [ok] * 19
     with pytest.raises(SystemExit):
-        require_budget(traces, 4)
+        drop_over_budget([ok, over], 6)
+
+
+def test_limit_takes_both_classes_from_a_class_sorted_manifest():
+    from training.common import limit_balanced
+
+    records = [{"label": 0}] * 100 + [{"label": 1}] * 100
+    picked = limit_balanced(list(range(200)), records, 40)
+    assert sum(records[i]["label"] for i in picked) == 20 and len(picked) == 40
+    assert limit_balanced(list(range(200)), records, None) == list(range(200))
+    # one class running out must not shorten the sample
+    assert len(limit_balanced(list(range(103)), records[:103], 40)) == 40

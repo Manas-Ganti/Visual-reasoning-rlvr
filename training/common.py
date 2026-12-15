@@ -381,6 +381,20 @@ def cleanup_distributed() -> None:
         pass
 
 
+def limit_balanced(indices: list[int], records: list[dict], limit: int | None) -> list[int]:
+    """``limit`` of ``indices``, split evenly between the labels. A plain slice is
+    one class only on a manifest that lists all reals before all fakes, as
+    synth1024 does: a 40-image distill trial saw 40 real photographs."""
+    if not limit or limit >= len(indices):
+        return indices
+    by_label: dict = {}
+    for i in indices:
+        by_label.setdefault(records[i].get("label"), []).append(i)
+    queues = list(by_label.values())
+    picked = [q[k] for k in range(len(indices)) for q in queues if k < len(q)]
+    return sorted(picked[:limit])
+
+
 def shard(seq, info: DistInfo | None = None) -> list:
     """This rank's stride-slice of ``seq``.
 

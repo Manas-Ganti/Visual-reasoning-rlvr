@@ -156,7 +156,7 @@ def main():
     idx = [i for i, r in enumerate(probe.records) if r.get("split", "train") == args.split]
     if not idx:
         raise SystemExit(f"No records in split {args.split!r} of {args.manifest}")
-    idx = idx[: args.images]
+    idx = common.limit_balanced(idx, probe.records, args.images)
 
     # G rollouts per image. All G share the image's manifest index, so the groups
     # survive rank-sharding and gathering without extra bookkeeping.
