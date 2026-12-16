@@ -206,3 +206,33 @@ def test_limit_takes_both_classes_from_a_class_sorted_manifest():
     assert limit_balanced(list(range(200)), records, None) == list(range(200))
     # one class running out must not shorten the sample
     assert len(limit_balanced(list(range(103)), records[:103], 40)) == 40
+
+
+def test_cell_choice_helpers(tmp_path):
+    import json
+    import random
+    import sys
+
+    sys.path.insert(0, "tools")
+    from cell_choice_probe import load_agent_runs, matched_random, paired_bootstrap
+
+    f = tmp_path / "ep.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in [
+        {"episode_id": "a", "phase": "eval-policy", "inspected_cells": [9, 2], "final_p_fake": 0.8},
+        {"episode_id": "a", "phase": "eval-policy", "inspected_cells": [1], "final_p_fake": 0.1},
+        {"episode_id": "b", "phase": "eval-base", "inspected_cells": [3]},
+        {"episode_id": "c", "phase": "eval-policy", "degradation": "jpeg", "inspected_cells": [4]},
+    ]))
+    assert load_agent_runs(str(f), "eval-policy") == {"a": {"cells": [2, 9], "p_fake": 0.8}}
+    assert load_agent_runs(str(f)).keys() == {"a", "b"}
+
+    cells = matched_random(random.Random(0), 16, 6)
+    assert len(cells) == len(set(cells)) == 6 and all(1 <= c <= 16 for c in cells)
+    assert matched_random(random.Random(0), 16, 0) == []
+
+    ids = [f"i{n}" for n in range(60)]
+    labels = {i: n % 2 for n, i in enumerate(ids)}
+    good = {i: 0.9 if labels[i] else 0.1 for i in ids}
+    flat = {i: 0.5 for i in ids}
+    lo, hi = paired_bootstrap(good, flat, labels, n=200)
+    assert lo > 0.3 and hi <= 0.5 + 1e-9

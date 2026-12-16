@@ -101,6 +101,16 @@ case "$JOB" in
       --reveal-size "${REVEAL_SIZE:-336}" \
       ${AUC:+--auc} ${ADAPTER:+--adapter "$ADAPTER"} "$@"
     ;;
+  cellchoice)
+    # Do the cells an agent actually opened carry more signal than random cells in
+    # the same number? Scores the BASE model one-shot (vLLM only: it needs first-token
+    # logprobs), so run it on A100/H200 from a Tinkercliffs login node, not on B200.
+    "$PY" tools/cell_choice_probe.py \
+      --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" --auc \
+      --episodes "${EPISODES:?set EPISODES=<episode jsonl from an eval run>}" \
+      ${PHASE:+--phase "$PHASE"} \
+      --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
+    ;;
   groupvar)
     if [ "$EVAL_BACKEND" = hf ]; then
       run_probe=(arc_torchrun tools/group_variance_probe.py --backend hf)
@@ -159,7 +169,7 @@ case "$JOB" in
       --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
     ;;
   *)
-    echo "JOB must be one of: ceiling | floor | budget | groupvar | distill | eval | evidence" >&2
+    echo "JOB must be one of: ceiling | floor | budget | cellchoice | groupvar | distill | eval | evidence" >&2
     exit 2
     ;;
 esac
