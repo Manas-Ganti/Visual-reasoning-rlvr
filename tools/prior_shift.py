@@ -219,7 +219,8 @@ def format_report(fit: dict, test_logits: list[float], test_labels: list[int],
         ("default (no shift)", dict(offset=0.0)),
         ("offset to val AI fraction", dict(offset=fit["offset"])),
         ("best-accuracy threshold", dict(offset=-fit["best_acc_threshold"])),
-        ("platt (offset + rescale)", dict(offset=-fit["platt_c"] / fit["platt_a"]
+        # Platt calls AI when a*z + c > 0, i.e. z + c/a > 0 for a > 0: the offset is +c/a.
+        ("platt (offset + rescale)", dict(offset=fit["platt_c"] / fit["platt_a"]
                                           if fit["platt_a"] else 0.0,
                                           a=fit["platt_a"], c=fit["platt_c"])),
     ]

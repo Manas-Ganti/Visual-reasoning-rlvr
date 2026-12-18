@@ -124,3 +124,19 @@ def test_cli_fits_from_a_saved_scores_file(tmp_path):
     assert "=== TEST" in out.stdout and "offset to val AI fraction" in out.stdout
     fit = json.loads((tmp_path / "scores_fit.json").read_text())
     assert fit["fit"]["val_n"] == 80
+
+
+def test_platt_row_of_the_report_calls_AI_exactly_where_the_platt_probability_exceeds_half():
+    """Regression: the report applied -c/a instead of +c/a, so the Platt row called almost
+    nothing AI (accuracy 0.506, AI-call 0.6%) on real scores while its Brier was right."""
+    z, y = lean_real_scores(300, seed=7)
+    fit = ps.fit_all(z, y)
+    assert fit["platt_c"] > 0 and fit["platt_a"] > 0           # a lean toward REAL needs +c
+    text = ps.format_report(fit, z, y, z, y)
+    row = next(l for l in text.splitlines() if "platt" in l)
+    expect = sum((fit["platt_a"] * v + fit["platt_c"] > 0) == bool(l) for v, l in zip(z, y)) / len(z)
+    cols = row.split()
+    got_acc = float(cols[-7])                                   # acc column
+    assert abs(got_acc - expect) < 6e-4
+    call = sum(fit["platt_a"] * v + fit["platt_c"] > 0 for v in z) / len(z)
+    assert abs(float(cols[-6].rstrip("%")) / 100 - call) < 6e-4
