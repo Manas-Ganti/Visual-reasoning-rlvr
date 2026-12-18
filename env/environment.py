@@ -36,6 +36,7 @@ prints the transitions + reward breakdown (the CLAUDE.md verification command).
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import os
 import sys
@@ -104,7 +105,18 @@ class InvestigationEnv(gym.Env):
         self.grid_size = grid_size
         self.overview_long_edge = overview_long_edge
         self.reveal_size = reveal_size
-        self.reward_config = reward_config or RewardConfig()
+        cfg = reward_config or RewardConfig()
+        if mode == "direct" and cfg.w_verdict_consistency:
+            # verdict_consistency pays for the verdict agreeing with the stated P(fake) and
+            # never looks at the truth, so a policy that does not look at the image still
+            # collects it (the prime-hub audit's "no-look" exploit, +0.50 per episode). In
+            # direct mode it buys nothing: confidence is derived from P(fake), so the two can
+            # only disagree by the model contradicting itself, and the truth-based terms
+            # (verdict_correct, belief_brier) already charge for that. Forced to zero here,
+            # not left to the caller, because every caller passes RewardConfig() and would
+            # otherwise keep the exploit without anyone choosing to.
+            cfg = dataclasses.replace(cfg, w_verdict_consistency=0.0)
+        self.reward_config = cfg
         self.shuffle = shuffle
         self.default_degradation = default_degradation
 

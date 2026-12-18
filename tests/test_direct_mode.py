@@ -137,3 +137,63 @@ def test_investigate_mode_is_unchanged(manifest):
     assert env.mode == "investigate" and env.max_turns == 7
     assert "INSPECT" in obs["messages"][0]["content"][0]["text"]
     assert RewardConfig().w_belief_brier == 0.80
+
+
+# --------------------------------------------------------------------------- #
+# the no-look exploit (found by the prime-hub audit): truth-independent reward
+# --------------------------------------------------------------------------- #
+def _episode_reward(env, text, label_index):
+    env.reset(options={"index": label_index})
+    _, reward, *_ = env.step(text)
+    return reward, env.state["reward_breakdown"]
+
+
+def _mean_reward(env, verdict, p):
+    """Mean reward of a policy that never looks: the same completion on one AI and one REAL image."""
+    text = f"{verdict}\nP(fake)={p}\nREASON: x"
+    return sum(_episode_reward(env, text, i)[0] for i in (0, 1)) / 2     # index 0 = AI, 1 = REAL
+
+
+def test_direct_mode_zeroes_the_truth_independent_consistency_term_whatever_the_caller_passes(manifest):
+    env = InvestigationEnv(manifest_path=manifest, shuffle=False, mode="direct",
+                           reward_config=RewardConfig())            # every caller passes the default
+    assert env.reward_config.w_verdict_consistency == 0.0
+    _, breakdown = _episode_reward(env, "AI\nP(fake)=0.9\nREASON: x", 0)
+    assert breakdown["verdict_consistency"] == 0.0
+    # the investigate-mode reward is untouched
+    inv = InvestigationEnv(manifest_path=manifest, shuffle=False, max_inspects=4)
+    assert inv.reward_config.w_verdict_consistency == 0.30
+
+
+def test_a_policy_that_never_looks_cannot_beat_an_uninformative_hedge(manifest):
+    """Over every constant (verdict, P(fake)) the best mean reward is the 0.5 hedge, and it is the
+    same for AI and REAL: nothing is gained by picking a side or a confidence without looking.
+    Before the fix this was +0.70 (0.30 of it truth-independent consistency)."""
+    env = _env(manifest)
+    grid = [i / 20 for i in range(21)]
+    best = max(_mean_reward(env, v, p) for v in ("AI", "REAL") for p in grid)
+    hedge = _mean_reward(env, "AI", 0.5)
+    assert best == pytest.approx(hedge, abs=1e-9) == pytest.approx(0.4, abs=1e-9)
+    assert _mean_reward(env, "REAL", 0.5) == pytest.approx(hedge, abs=1e-9)
+    assert _mean_reward(env, "AI", 0.52) < hedge + 1e-9            # leaning gains nothing
+    assert _mean_reward(env, "AI", 0.99) < hedge                   # false confidence is charged
+
+
+def test_skill_always_pays_more_than_the_best_no_look_policy(manifest):
+    """A calibrated policy of accuracy a with P(fake)=a on its side must beat the no-look
+    ceiling at every accuracy above chance, and by a wide margin once it is good."""
+    env = _env(manifest)
+
+    def calibrated(acc):
+        total = 0.0
+        for idx, truth, wrong in ((0, "AI", "REAL"), (1, "REAL", "AI")):
+            right_p = acc if truth == "AI" else 1 - acc               # P(fake) on the right side
+            wrong_p = 1 - right_p
+            total += (acc * _episode_reward(env, f"{truth}\nP(fake)={right_p}\nREASON: x", idx)[0]
+                      + (1 - acc) * _episode_reward(env, f"{wrong}\nP(fake)={wrong_p}\nREASON: x", idx)[0])
+        return total / 2
+
+    no_look = _mean_reward(env, "AI", 0.5)
+    assert calibrated(0.6) > no_look + 0.1
+    assert calibrated(0.85) > 3 * no_look
+    assert calibrated(0.5) <= no_look + 1e-9                          # chance earns nothing extra

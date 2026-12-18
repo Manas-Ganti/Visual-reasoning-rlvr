@@ -148,8 +148,14 @@ What the RL would look like:
   shows no measurable value. No analysis actions (FFT etc., see §5). The ledger tags
   go, or stay as an eval-only readout.
 - **Reward** (reuse `env/reward.py`, reads only structured fields, never prose):
-  verdict correct 1.0, Brier on `P(fake)` 0.8, no-answer and confident-wrong
-  penalties as now; action cost applies only when zoom is on.
+  verdict correct 1.0, Brier on `P(fake)` 0.8, no-answer penalty as now; action cost
+  applies only when zoom is on. **Direct mode zeroes `verdict_consistency`**: it pays for
+  the verdict agreeing with the stated `P(fake)` and never checks the truth, so a policy
+  that never looks collected it (the "no-look" exploit found by the prime-hub audit). A
+  constant `AI, P(fake)=0.52` policy averaged +0.70 per episode on balanced labels before,
+  +0.40 now, which is the unavoidable Brier payout of an honest 0.5 hedge; a calibrated
+  policy at 0.85 accuracy earns about 1.30 and a perfect one 2.08. Pinned by three
+  tests that fail on the old reward. The investigate-mode reward is unchanged.
 - **Training.** 8 samples per image form a group; GRPO raises the answers that beat
   the group mean and lowers the rest, updating a LoRA adapter. Class-balanced
   batches; checkpoints chosen on val.
