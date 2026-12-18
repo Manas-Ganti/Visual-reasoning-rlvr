@@ -199,14 +199,15 @@ def rollout_set(policy, env_factory, jobs, max_turns, batch_episodes=1, logger=N
     ends up holding the full set and rank 0 can report.
     """
 
+    traces: list[dict] = []     # every rank keeps its own; rank 0 writes all after the gather
+
     def on_episode(env, res):
         res["inspected_cells"] = sorted(env.state["inspected_cells"])
         traj = env.state["trajectory"]
         res["p_fake"] = traj.final_belief()
         res["findings"] = traj.findings()
         res["early_p_fake"] = traj.early_belief_turns() > 0
-        if logger is not None:
-            logger.log(env.get_trace(phase=phase), force=True)
+        traces.append(env.get_trace(phase=phase))
 
     local_jobs = common.shard(jobs)
     if getattr(policy, "act_batch", None) is not None and batch_episodes > 1:
@@ -226,7 +227,14 @@ def rollout_set(policy, env_factory, jobs, max_turns, batch_episodes=1, logger=N
             )
             on_episode(env, ep)
             results.append(ep)
-    return common.gather_lists(results)
+    results = common.gather_lists(results)
+    # Only rank 0 has a logger, and it used to log just its own shard: with 4 ranks the
+    # log held a quarter of the episodes (39 of 156), too few to analyse.
+    all_traces = common.gather_lists(traces)
+    if logger is not None:
+        for trace in all_traces:
+            logger.log(trace, force=True)
+    return results
 
 
 def evidence_slice_hit_rate(results: list[dict], slice_rows: list[dict]) -> dict:

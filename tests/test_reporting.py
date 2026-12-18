@@ -236,3 +236,47 @@ def test_cell_choice_helpers(tmp_path):
     flat = {i: 0.5 for i in ids}
     lo, hi = paired_bootstrap(good, flat, labels, n=200)
     assert lo > 0.3 and hi <= 0.5 + 1e-9
+
+
+def test_eval_logs_every_ranks_episodes(tmp_path, monkeypatch):
+    import json
+
+    from PIL import Image
+
+    from env.environment import InvestigationEnv
+    from eval import harness
+    from training import common
+
+    rows = []
+    for i, label in enumerate((1, 0)):
+        p = tmp_path / f"i{i}.png"
+        Image.new("RGB", (300, 300), (i * 10, 50, 90)).save(p)
+        rows.append({"id": f"s{i}", "file_name": str(p), "label": label, "split": "test"})
+    manifest = tmp_path / "m.jsonl"
+    manifest.write_text("\n".join(json.dumps(r) for r in rows))
+
+    class Policy:
+        def act(self, obs, **_):
+            return {"text": "OBSERVATION: x\nFINDING: CLEAN\nCASE:\nnone\nP(fake)=0.3\n"
+                            "ACTION: VERDICT REAL confidence=0.7"}
+
+    class Logger:
+        def __init__(self):
+            self.rows = []
+
+        def log(self, episode, force=False):
+            self.rows.append(episode)
+
+    # Two ranks: this one runs the first job, the other runs the second.
+    other = {"episode_id": "from-other-rank"}
+    monkeypatch.setattr(common, "shard", lambda jobs: jobs[:1])
+    monkeypatch.setattr(common, "gather_lists",
+                        lambda local: local + [other if local and "episode_id" in local[0] else {"index": 1}])
+
+    logger = Logger()
+    results = harness.rollout_set(
+        Policy(),
+        lambda: InvestigationEnv(manifest_path=str(manifest), shuffle=False, max_inspects=2),
+        [(0, "clean"), (1, "clean")], 5, 1, logger, "eval-policy")
+    assert len(results) == 2
+    assert [r["episode_id"] for r in logger.rows] == ["s0", "from-other-rank"]
