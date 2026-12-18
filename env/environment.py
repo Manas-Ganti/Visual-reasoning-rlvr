@@ -73,19 +73,34 @@ class InvestigationEnv(gym.Env):
         default_degradation: str = "clean",
         domain: str | None = None,
         dataset: str | None = None,
+        mode: str = "investigate",
     ):
         super().__init__()
+        if mode not in ("investigate", "direct"):
+            raise ValueError(f"mode must be 'investigate' or 'direct', got {mode!r}")
+        # direct: the agent sees the FULL-resolution image and answers in one turn,
+        # verdict word first (env/prompts.DIRECT_*). No grid, no inspects, no ledger.
+        # It exists because the ledger lost the signal between seeing and writing
+        # (results/what_we_know.md section 0), and because a verdict-first answer is
+        # what lets training/prior_offset.py correct the class prior at the first token.
+        self.mode = mode
+        if mode == "direct":
+            max_inspects = 0
         self.manifest_path = manifest_path
         # Substrate-specific half of the system prompt (subject + artifact
         # checklist). Resolved once here rather than read from a module-level
         # constant, so a dataset switch cannot leave the agent hunting for face
         # artifacts on ImageNet photographs. See env/prompts.py.
         self.domain = domain or prompts.resolve_domain(dataset)
-        self.system_prompt = prompts.system_prompt(self.domain, budget=max_inspects)
+        self.system_prompt = (
+            prompts.direct_system_prompt(self.domain) if mode == "direct"
+            else prompts.system_prompt(self.domain, budget=max_inspects)
+        )
         self.max_inspects = max_inspects
         # A few turns of slack beyond the budget for the terminal verdict turn and
         # a little tolerance for malformed retries, so the episode can't hang.
-        self.max_turns = max_inspects + 3
+        # Direct mode gets one retry: the answer is one short block.
+        self.max_turns = 2 if mode == "direct" else max_inspects + 3
         self.grid_size = grid_size
         self.overview_long_edge = overview_long_edge
         self.reveal_size = reveal_size
@@ -157,9 +172,12 @@ class InvestigationEnv(gym.Env):
 
         full = Image.open(self._resolve_path(record)).convert("RGB")
         image = degrade.apply(full, level)               # degradation applied ONCE
-        overview = grid.make_overview(
-            image, long_edge=self.overview_long_edge, restore_to=max(image.size)
-        )
+        if self.mode == "direct":
+            overview = image                              # the whole image, unblurred
+        else:
+            overview = grid.make_overview(
+                image, long_edge=self.overview_long_edge, restore_to=max(image.size)
+            )
 
         messages = [
             {"role": "system", "content": [{"type": "text", "text": self.system_prompt}]},
@@ -167,7 +185,10 @@ class InvestigationEnv(gym.Env):
                 "role": "user",
                 "content": [
                     {"type": "image"},
-                    {"type": "text", "text": prompts.INITIAL_USER_TEXT.format(budget=self.max_inspects)},
+                    {"type": "text", "text": (
+                        prompts.DIRECT_USER_TEXT if self.mode == "direct"
+                        else prompts.INITIAL_USER_TEXT.format(budget=self.max_inspects)
+                    )},
                 ],
             },
         ]
@@ -214,6 +235,11 @@ class InvestigationEnv(gym.Env):
                 )
             )
 
+        elif self.mode == "direct":
+            # Anything but a verdict-first answer (an INSPECT, prose, nothing) is
+            # invalid: there is no grid to inspect.
+            self._add_user(prompts.DIRECT_INVALID_FEEDBACK)
+
         elif entry.action_type == INSPECT:
             cell = entry.cell
             if cell is None or not 1 <= cell <= grid.num_cells(self.grid_size):
@@ -247,14 +273,15 @@ class InvestigationEnv(gym.Env):
             if s["turns"] >= self.max_turns:
                 truncated = True
             else:
-                if s["inspects_used"] >= self.max_inspects and entry.action_type != INVALID:
+                if (s["inspects_used"] >= self.max_inspects and entry.action_type != INVALID
+                        and self.mode != "direct"):
                     self._add_user(prompts.BUDGET_EXHAUSTED_TEXT)
                 # The agent was told when its BUDGET ran out but never that its
                 # TURNS were about to, so it could spend its last response on a
                 # repeated cell or a malformed action and be truncated without
                 # ever committing — a -1.00 no-answer on an otherwise sound
                 # episode. Gate 2 measured a 0.688 answer rate at budget 6.
-                if s["turns"] >= self.max_turns - 1:
+                if s["turns"] >= self.max_turns - 1 and self.mode != "direct":
                     self._append_to_last_user(prompts.FINAL_TURN_TEXT)
 
         reward = 0.0

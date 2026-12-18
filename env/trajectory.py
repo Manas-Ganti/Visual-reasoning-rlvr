@@ -72,6 +72,8 @@ _RE_INSPECT = re.compile(r"\bINSPECT\b\s*\(?\s*(\d{1,2})\s*\)?", re.IGNORECASE)
 _RE_VERDICT = re.compile(r"\bVERDICT\b\s*:?\s*\(?\s*([A-Za-z]+)", re.IGNORECASE)
 # P(fake) probability, and a standalone confidence=... value.
 _RE_PFAKE = re.compile(r"P\s*\(?\s*fake\s*\)?\s*[:=]\s*([01](?:\.\d+)?|\.\d+)", re.IGNORECASE)
+# A completion that opens with the verdict word alone on its first line (direct mode).
+_RE_LEADING_VERDICT = re.compile(r"\s*([A-Za-z]+)\s*(?:\n|$)")
 _RE_CONFIDENCE = re.compile(r"conf(?:idence)?\s*[:=]?\s*([01](?:\.\d+)?|\.\d+)", re.IGNORECASE)
 
 
@@ -168,6 +170,22 @@ def parse_turn(text: str) -> TurnEntry:
         finding=parse_finding(text),
         p_fake=parse_pfake(text),
     )
+
+    # Direct mode: the completion opens with the verdict word itself ("AI\nP(fake)=
+    # 0.83\nREASON: ..."). Checked FIRST: a ledger turn opens with OBSERVATION,
+    # never a lone AI/REAL line, so this cannot change how any ledger turn parses, and
+    # a REASON that says "the verdict is AI" cannot override the word the answer led with.
+    lead_m = _RE_LEADING_VERDICT.match(text)
+    if lead_m:
+        verdict = normalize_verdict(lead_m.group(1))
+        if verdict:
+            entry.action_type = VERDICT
+            entry.verdict = verdict
+            # Direct mode states no separate confidence; the verdict's own
+            # confidence is the probability it puts on the side it chose.
+            if entry.p_fake is not None:
+                entry.confidence = entry.p_fake if verdict == AI else 1.0 - entry.p_fake
+            return entry
 
     action_lines = _RE_ACTION_LINE.findall(text)
     candidate = action_lines[-1] if action_lines else text

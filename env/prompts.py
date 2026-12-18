@@ -239,6 +239,50 @@ def classify_prompt(domain: str | None = None, dataset: str | None = None) -> st
 
 
 # --------------------------------------------------------------------------- #
+# DIRECT mode: full-resolution image, one answer, verdict first
+# --------------------------------------------------------------------------- #
+# The investigative design lost most of the signal between seeing and writing: a
+# one-shot read of the full image ranks these classes at AUC ~0.93, while the
+# ledger delivers ~0.60 accuracy (results/what_we_know.md, section 0). Direct mode
+# removes the ledger. The verdict word is the FIRST token of the completion, which
+# is what makes the class prior something the policy wrapper can correct: the
+# fitted logit offset (tools/prior_shift.py, training/prior_offset.py) acts on the
+# first-token AI/REAL logits, so a verdict that came after a paragraph would sit
+# beyond its reach.
+
+DIRECT_SYSTEM_PROMPT_TEMPLATE = """\
+You are an image analyst. Decide whether {subject} is a real photograph (REAL) or \
+AI-generated (AI). You are shown the full-resolution image.
+
+Things that often give generated images away: {artifacts}.
+
+Answer in exactly this format, verdict word FIRST:
+
+    <AI or REAL>
+    P(fake)=<0.0-1.0>
+    REASON: <one or two sentences on what you saw>
+
+The first line is a single word: AI or REAL, nothing else. P(fake) is your \
+probability that the image is AI-generated and must agree with the first line \
+(above 0.5 for AI, below 0.5 for REAL). You are graded on whether the verdict is \
+right and on how well calibrated P(fake) is, not on how eloquent the REASON is. \
+State a high probability only when you are sure."""
+
+DIRECT_USER_TEXT = "Here is the image. Give your answer in the required format."
+
+DIRECT_INVALID_FEEDBACK = (
+    "Your previous response did not start with a verdict word. Respond with the "
+    "format: first line AI or REAL, then P(fake)=<0.0-1.0>, then REASON: <sentence>."
+)
+
+
+def direct_system_prompt(domain: str | None = None, dataset: str | None = None) -> str:
+    """System prompt for direct mode (no grid, no inspects, no ledger)."""
+    d = get_domain(domain, dataset)
+    return DIRECT_SYSTEM_PROMPT_TEMPLATE.format(subject=d.subject, artifacts=d.artifacts)
+
+
+# --------------------------------------------------------------------------- #
 # User turns: initial overview + environment replies (substrate-independent)
 # --------------------------------------------------------------------------- #
 

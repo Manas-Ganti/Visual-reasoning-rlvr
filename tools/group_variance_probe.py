@@ -120,6 +120,9 @@ def main():
     ap.add_argument("-G", "--num-generations", type=int, default=8,
                     help="Group size. Match your GRPO --num-generations.")
     ap.add_argument("--max-inspects", type=int, default=4)
+    ap.add_argument("--mode", choices=["investigate", "direct"], default="investigate",
+                    help="direct: full-res image, one verdict-first answer. Probe with the "
+                         "same --mode and --prior-offset GRPO will train under.")
     ap.add_argument("--overview-long-edge", type=int, default=140,
                     help="Overview resolution — how much the low-res view is blurred. "
                          "The zoom factor INSPECT buys is native_size/this, so ~native/7 "
@@ -149,7 +152,7 @@ def main():
         return InvestigationEnv(
             manifest_path=args.manifest, max_inspects=args.max_inspects,
             reward_config=RewardConfig(), shuffle=False, dataset=args.dataset,
-            overview_long_edge=args.overview_long_edge,
+            overview_long_edge=args.overview_long_edge, mode=args.mode,
         )
 
     probe = env_factory()

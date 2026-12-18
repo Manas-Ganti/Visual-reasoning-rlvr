@@ -345,11 +345,15 @@ def main():
                          "truncates verbose completions before their ACTION line, which "
                          "scores as an invalid turn and loses the episode.")
     ap.add_argument("--trace-log", default=None)
+    ap.add_argument("--mode", choices=["investigate", "direct"], default="investigate",
+                    help="direct: full-res image, one verdict-first answer (budgets forced to 0).")
     vllm_backend.add_backend_args(ap)
     args = ap.parse_args()
     args.manifest = args.manifest or common.manifest_path(args.dataset)
 
     budgets = [int(x) for x in args.budgets.split(",")]
+    if args.mode == "direct":
+        budgets = [0]
     degradations = [x.strip() for x in args.degradations.split(",")]
     args.max_inspects = max(budgets)  # image-per-prompt cap for the vLLM engine
 
@@ -366,7 +370,7 @@ def main():
     # Test indices are shared across all configs (same env, re-created per budget).
     probe = InvestigationEnv(manifest_path=args.manifest, max_inspects=max(budgets),
                              shuffle=False, dataset=args.dataset,
-                             overview_long_edge=args.overview_long_edge)
+                             overview_long_edge=args.overview_long_edge, mode=args.mode)
     test_idx = [i for i, r in enumerate(probe.records) if r.get("split") == "test"]
     test_idx = common.limit_balanced(test_idx, probe.records, args.limit)
     common.rank0_print(
@@ -391,7 +395,7 @@ def main():
         return lambda: InvestigationEnv(
             manifest_path=args.manifest, max_inspects=budget,
             reward_config=RewardConfig(), shuffle=False, dataset=args.dataset,
-            overview_long_edge=args.overview_long_edge,
+            overview_long_edge=args.overview_long_edge, mode=args.mode,
         )
 
     policy_grid, base_grid = {}, {}

@@ -255,6 +255,12 @@ def build_policy(args, *, adapter: str | None = None):
     Shared by ``eval/harness.py`` and ``data/build_sft_traces.py`` so both scripts
     take the same ``--backend / --tensor-parallel-size / --max-model-len`` flags.
     """
+    from training import prior_offset as _po
+
+    offset = _po.resolve_offset(getattr(args, "prior_offset", None), adapter)
+    if offset and getattr(args, "backend", "hf") == "vllm":
+        raise SystemExit("--prior-offset is applied in a HF forward hook; use --backend hf "
+                         "(vLLM would silently ignore it and report the unshifted policy).")
     if getattr(args, "backend", "hf") == "vllm":
         return VLLMPolicy(
             args.model,
@@ -277,12 +283,17 @@ def build_policy(args, *, adapter: str | None = None):
         device,
         dtype,
         device_map=getattr(args, "device_map", None),
+        prior_offset=offset,
     )
     return common.HFPolicy(model, processor)
 
 
 def add_backend_args(ap) -> None:
     """Register the inference-backend flags on an ``ArgumentParser``."""
+    ap.add_argument("--prior-offset", default=None,
+                    help="Logit offset on the first answer token (moves the class prior): a "
+                         "number, a tools/prior_shift.py *_fit.json, or 'auto' to read "
+                         "<adapter>/prior_offset.json. HF backend only.")
     ap.add_argument("--backend", choices=["hf", "vllm"], default="hf",
                     help="hf: one replica per rank (torchrun-shardable). "
                          "vllm: one tensor-parallel replica, batched turns.")

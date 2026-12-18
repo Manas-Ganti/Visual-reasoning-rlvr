@@ -118,7 +118,7 @@ case "$JOB" in
     # Tinkercliffs login node, not on B200. Re-fit later on CPU with --scores-in.
     "$PY" tools/prior_shift.py \
       --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" \
-      --splits "${SPLITS:-val,test}" \
+      --splits "${SPLITS:-val,test}" --prompt "${PROMPT:-classify}" \
       ${LIMIT:+--limit "$LIMIT"} \
       --scores-out "${SCORES_OUT:-results/${VRR_DATASET}/oneshot_scores${ADAPTER:+_adapter}.json}" \
       ${ADAPTER:+--adapter "$ADAPTER"} "$@"
@@ -136,6 +136,7 @@ case "$JOB" in
       --images "${IMAGES:-32}" -G "${G:-8}" \
       --degradation "${DEGRADATION:-clean}" \
       --max-inspects "${MAX_INSPECTS:-4}" \
+      ${MODE:+--mode "$MODE"} ${PRIOR_OFFSET:+--prior-offset "$PRIOR_OFFSET"} \
       ${MAX_NEW_TOKENS:+--max-new-tokens "$MAX_NEW_TOKENS"} \
       --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
     ;;
@@ -172,6 +173,7 @@ case "$JOB" in
       --degradations "${DEGRADATIONS:-clean,jpeg,blur_downscale}" \
       ${MAX_NEW_TOKENS:+--max-new-tokens "$MAX_NEW_TOKENS"} \
       ${LIMIT:+--limit "$LIMIT"} \
+      ${MODE:+--mode "$MODE"} ${PRIOR_OFFSET:+--prior-offset "$PRIOR_OFFSET"} \
       --trace-log "${TRACE_LOG:-logs/$VRR_DATASET/eval_episodes.jsonl}" \
       --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
     ;;

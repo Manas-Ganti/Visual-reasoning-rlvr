@@ -754,8 +754,13 @@ def load_policy(
     max_pixels: int | None = DEFAULT_MAX_PIXELS,
     trainable: bool = False,
     gradient_checkpointing: bool = False,
+    prior_offset: float | None = None,
 ):
     """Load a VLM policy (+ optional LoRA adapter) and its processor.
+
+    ``prior_offset`` (logits) installs the first-token AI/REAL offset of
+    ``training/prior_offset.py`` as a forward hook, so sampling, eval and the GRPO
+    training forward all see the same shifted policy.
 
     ``device_map="auto"`` shards one model across the visible GPUs (pipeline
     style) — useful for single-process inference with a 72B, but never use it
@@ -801,6 +806,12 @@ def load_policy(
         model.train()
     else:
         model.eval()
+    if prior_offset:
+        from training import prior_offset as _po
+
+        _po.install(model, processor, prior_offset)
+        rank0_print(f"[prior-offset] {prior_offset:+.3f} logits on the first answer token "
+                    f"(AI {prior_offset / 2:+.3f}, REAL {-prior_offset / 2:+.3f})")
     return model, processor
 
 

@@ -257,6 +257,13 @@ def score_splits(args) -> list[dict]:
 
     domain = args.domain or prompts.resolve_domain(args.dataset)
     question = args.question or prompts.classify_prompt(domain)
+    # The offset must be fitted on the prompt the policy will actually be run with:
+    # the first-token prior depends on the system prompt and the format it states.
+    # "direct" is exactly what InvestigationEnv(mode="direct") shows the agent.
+    system = ([{"role": "system", "content": [
+        {"type": "text", "text": prompts.direct_system_prompt(domain)}]}]
+        if args.prompt == "direct" else [])
+    question = prompts.DIRECT_USER_TEXT if args.prompt == "direct" else question
     rows = [json.loads(l) for l in open(args.manifest) if l.strip()]
     policy = vllm_backend.build_policy(args, adapter=args.adapter)
     if not hasattr(policy, "first_token_logprobs"):
@@ -274,7 +281,7 @@ def score_splits(args) -> list[dict]:
             obs = []
             for r in chunk:
                 img = Image.open(os.path.join(common.REPO_ROOT, r["file_name"])).convert("RGB")
-                obs.append({"messages": [{"role": "user", "content": [
+                obs.append({"messages": system + [{"role": "user", "content": [
                     {"type": "image"}, {"type": "text", "text": question}]}],
                     "images": [img]})
             for r, lp in zip(chunk, policy.first_token_logprobs(obs, top_k=args.logprob_top_k)):
@@ -308,6 +315,10 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--logprob-top-k", type=int, default=20)
     ap.add_argument("--domain", default=None)
+    ap.add_argument("--prompt", choices=["classify", "direct"], default="classify",
+                    help="classify: the one-word question the ceiling probe asks. direct: the "
+                         "system prompt + user turn of InvestigationEnv(mode='direct'). Fit the "
+                         "offset on the prompt the policy will run with.")
     ap.add_argument("--question", default=None)
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--manifest", default=None)
@@ -328,7 +339,7 @@ def main() -> None:
     else:
         records = score_splits(args)
         meta = {"model": args.model, "adapter": args.adapter, "dataset": args.dataset,
-                "limit": args.limit,
+                "limit": args.limit, "prompt": args.prompt,
                 "note": "first-token score P(AI)/(P(AI)+P(REAL)), one-shot, full image"}
         scores_path = args.scores_out or os.path.join(
             common.results_dir(args.dataset), "oneshot_scores.json")

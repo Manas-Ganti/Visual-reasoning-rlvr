@@ -337,6 +337,14 @@ def main():
                          "latest inside --output-dir. GRPO writes one every save_steps, "
                          "and a run killed at hour 10 is otherwise a total loss.")
     ap.add_argument("--max-inspects", type=int, default=4)
+    ap.add_argument("--mode", choices=["investigate", "direct"], default="investigate",
+                    help="direct: full-res image, one verdict-first answer, no inspects.")
+    ap.add_argument("--prior-offset", default=None,
+                    help="Logit offset on the first answer token (moves the class prior, which "
+                         "GRPO cannot): a number, a tools/prior_shift.py *_fit.json, or 'auto' "
+                         "to read <sft-checkpoint>/prior_offset.json. Applied in the forward "
+                         "pass, so rollouts and the training log-probs agree. The value is "
+                         "written to <output-dir>/prior_offset.json.")
     ap.add_argument("--overview-long-edge", type=int, default=140,
                     help="Overview resolution — how much the low-res view is blurred. "
                          "The zoom factor INSPECT buys is native_size/this, so ~native/7 "
@@ -402,6 +410,8 @@ def main():
 
     if args.logp_parity:
         args.rollout_logprobs = True
+    if args.mode == "direct":
+        args.max_inspects = 0       # no grid; keeps the rollout turn cap at the env's own
     dist = common.dist_info()
     model_name = common.resolve_model(args.model)
     args.manifest = args.manifest or common.manifest_path(args.dataset)
@@ -418,7 +428,7 @@ def main():
             manifest_path=args.manifest, max_inspects=args.max_inspects,
             reward_config=RewardConfig(), shuffle=False, default_degradation=args.degradation,
             seed=args.seed + dist.rank, dataset=args.dataset,
-            overview_long_edge=args.overview_long_edge,
+            overview_long_edge=args.overview_long_edge, mode=args.mode,
         )
 
     env = env_factory()
@@ -507,8 +517,14 @@ def main():
         report_to=["wandb"] if wandb_run is not None else [],
     )))
 
+    from training import prior_offset as prior_offset_mod
+
+    offset = prior_offset_mod.resolve_offset(args.prior_offset, adapter)
+    if offset and dist.is_main:
+        prior_offset_mod.write_offset(output_dir, offset, note=f"grpo --prior-offset {args.prior_offset}")
     model, processor = common.load_policy(
-        base_model, adapter=adapter, device=device, dtype=dtype, trainable=True
+        base_model, adapter=adapter, device=device, dtype=dtype, trainable=True,
+        prior_offset=offset,
     )
     common.rank0_print(
         f"Policy: {base_model}{f' + {adapter}' if adapter else ''} | device {device} | dtype {dtype} "
