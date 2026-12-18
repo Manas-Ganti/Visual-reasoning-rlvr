@@ -197,27 +197,31 @@ def summarize(logits: list[float], labels: list[int], *, offset: float = 0.0,
 
 
 def fit_all(val_logits: list[float], val_labels: list[int]) -> dict:
-    """Every correction, fitted on val and nothing else."""
+    """Every correction, fitted on the given scores and nothing else (the caller picks
+    which splits: val by default, train for a zero-shot model)."""
     prior = sum(val_labels) / len(val_labels)
     offset = fit_offset_to_rate(val_logits, prior)
     thr, thr_acc = best_accuracy_threshold(val_logits, val_labels)
     a, c = fit_platt(val_logits, val_labels)
     return {
-        "val_n": len(val_logits),
-        "val_ai_fraction": prior,
+        "n": len(val_logits),
+        "ai_fraction": prior,
         "offset": offset,
         "best_acc_threshold": thr,
-        "best_acc_threshold_val_acc": thr_acc,
+        "best_acc_threshold_acc": thr_acc,
         "platt_a": a,
         "platt_c": c,
     }
 
 
-def format_report(fit: dict, test_logits: list[float], test_labels: list[int],
-                  val_logits: list[float], val_labels: list[int]) -> str:
+def format_report(fit: dict, blocks: list[tuple[str, list[float], list[int]]]) -> str:
+    """One table per ``(title, logits, labels)`` block, every correction applied.
+
+    The first block should be TEST. The rest show the splits the fit used (to expose
+    over-fitting) or held out (a second honest check)."""
     rows = [
         ("default (no shift)", dict(offset=0.0)),
-        ("offset to val AI fraction", dict(offset=fit["offset"])),
+        ("offset to fit AI fraction", dict(offset=fit["offset"])),
         ("best-accuracy threshold", dict(offset=-fit["best_acc_threshold"])),
         # Platt calls AI when a*z + c > 0, i.e. z + c/a > 0 for a > 0: the offset is +c/a.
         ("platt (offset + rescale)", dict(offset=fit["platt_c"] / fit["platt_a"]
@@ -225,9 +229,8 @@ def format_report(fit: dict, test_logits: list[float], test_labels: list[int],
                                           a=fit["platt_a"], c=fit["platt_c"])),
     ]
     lines = []
-    for name, split_logits, split_labels in (("TEST", test_logits, test_labels),
-                                              ("VAL (the data the fit used)", val_logits, val_labels)):
-        lines.append(f"\n=== {name}: n={len(split_logits)} "
+    for title, split_logits, split_labels in blocks:
+        lines.append(f"\n=== {title}: n={len(split_logits)} "
                      f"(AI {sum(split_labels)} / REAL {len(split_labels) - sum(split_labels)}) ===")
         lines.append(f"  {'correction':28} {'acc':>6} {'AI-call':>8} {'rec(AI)':>8} "
                      f"{'rec(REAL)':>10} {'Brier':>7} {'ign.bits':>9} {'AUC':>6}")
@@ -236,13 +239,12 @@ def format_report(fit: dict, test_logits: list[float], test_labels: list[int],
             lines.append(f"  {label:28} {s['acc']:6.3f} {s['ai_call_rate']:8.1%} "
                          f"{s['recall_ai']:8.3f} {s['recall_real']:10.3f} "
                          f"{s['brier']:7.3f} {s['ignorance_bits']:9.3f} {s['auc']:6.3f}")
-        if name == "TEST":
-            lines.append("  (offset/threshold rows change accuracy and AI-call rate only; Brier and "
-                         "ignorance use the raw logit unless the row is platt)")
-    lines.append("\nThe AUC column must be identical down each block: a correction that moves it "
+    lines.append("\n(offset / threshold rows change accuracy and AI-call rate only; their Brier and "
+                 "ignorance use the raw logit and mean nothing. Read calibration from the platt row.)")
+    lines.append("The AUC column must be identical down each block: a correction that moves it "
                  "is not a prior shift.")
-    lines.append("The calibration to report is the TEST row of the correction fitted on VAL; "
-                 "the VAL block is shown only to expose over-fitting.")
+    lines.append("Report the TEST block. Every other block is a check: 'fit data' shows "
+                 "over-fitting, 'held out' is a second unseen sample.")
     return "\n".join(lines)
 
 
@@ -306,8 +308,14 @@ def main() -> None:
     from training import common, vllm_backend
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--scores-in", default=None,
-                    help="Skip the GPU stage and fit from a saved scores file.")
+    ap.add_argument("--scores-in", nargs="+", default=None,
+                    help="Skip the GPU stage and fit from saved scores file(s); several files "
+                         "are merged (e.g. the val/test file plus a train-only file).")
+    ap.add_argument("--fit-splits", default="val",
+                    help="Comma list of splits the corrections are fitted on (default val). "
+                         "'train' is legitimate for a ZERO-SHOT model, which has never seen "
+                         "those labels: more images, a steadier estimate, and val stays free "
+                         "for choosing checkpoints. Never include test.")
     ap.add_argument("--scores-out", default=None,
                     help="Where to save the per-image scores (GPU stage).")
     ap.add_argument("--fit-out", default=None,
@@ -339,12 +347,19 @@ def main() -> None:
     args.dataset = args.dataset or common.DATASET
     args.manifest = args.manifest or common.manifest_path(args.dataset)
 
+    fit_splits = [x.strip() for x in args.fit_splits.split(",") if x.strip()]
+    if "test" in fit_splits:
+        raise SystemExit("--fit-splits must not include test: it is the split the result is "
+                         "reported on")
+
     if args.scores_in:
-        with open(args.scores_in) as f:
-            payload = json.load(f)
-        records = payload["records"]
-        meta = payload.get("meta", {})
-        scores_path = args.scores_in
+        records, meta = [], {}
+        for path in args.scores_in:
+            with open(path) as f:
+                payload = json.load(f)
+            meta = meta or payload.get("meta", {})
+            records += payload["records"]
+        scores_path = args.scores_in[0]
     else:
         records = score_splits(args)
         meta = {"model": args.model, "adapter": args.adapter, "dataset": args.dataset,
@@ -357,24 +372,35 @@ def main() -> None:
             json.dump({"meta": meta, "records": records}, f)
         print(f"saved {len(records)} scores -> {scores_path}")
 
-    by = {s: [r for r in records if r["split"] == s] for s in ("val", "test")}
-    for s, rs in by.items():
-        if not rs:
-            raise SystemExit(f"no '{s}' records in the scores file: the fit needs val, "
-                             "the report needs test")
-    val_z = [r["logit"] for r in by["val"]]
-    val_y = [r["label"] for r in by["val"]]
-    test_z = [r["logit"] for r in by["test"]]
-    test_y = [r["label"] for r in by["test"]]
+    have = {r["split"] for r in records}
+    missing = [sp for sp in fit_splits + ["test"] if sp not in have]
+    if missing:
+        print(f"\nscores saved; not fitting yet: no {missing} records in what was scored "
+              f"(have {sorted(have)}). Refit with --scores-in <files covering "
+              f"{fit_splits + ['test']}> --fit-splits {args.fit_splits}")
+        return
 
-    fit = fit_all(val_z, val_y)
+    pick = lambda splits: ([r["logit"] for r in records if r["split"] in splits],
+                           [r["label"] for r in records if r["split"] in splits])
+    fit_z, fit_y = pick(fit_splits)
+    test_z, test_y = pick(["test"])
+    fit = fit_all(fit_z, fit_y)
+    fit["fit_splits"] = fit_splits
     print(f"\nmodel={meta.get('model')} adapter={meta.get('adapter')} "
           f"dataset={meta.get('dataset')} prompt={meta.get('prompt')} "
           f"degradation={meta.get('degradation', 'clean')}")
-    print(f"fit on val only: offset {fit['offset']:+.3f} logits, best-acc threshold "
-          f"{fit['best_acc_threshold']:+.3f} (val acc {fit['best_acc_threshold_val_acc']:.3f}), "
+    print(f"fit on {'+'.join(fit_splits)} only (n={fit['n']}): offset {fit['offset']:+.3f} logits, "
+          f"best-acc threshold {fit['best_acc_threshold']:+.3f} "
+          f"(fit acc {fit['best_acc_threshold_acc']:.3f}), "
           f"platt a={fit['platt_a']:.3f} c={fit['platt_c']:+.3f}")
-    print(format_report(fit, test_z, test_y, val_z, val_y))
+
+    blocks = [("TEST (report this)", test_z, test_y),
+              (f"FIT DATA ({'+'.join(fit_splits)})", fit_z, fit_y)]
+    for sp in ("train", "val"):
+        if sp not in fit_splits and sp in have:
+            z, y = pick([sp])
+            blocks.append((f"{sp.upper()} (held out from the fit)", z, y))
+    print(format_report(fit, blocks))
 
     fit_out = args.fit_out or scores_path.replace(".json", "") + "_fit.json"
     with open(fit_out, "w") as f:

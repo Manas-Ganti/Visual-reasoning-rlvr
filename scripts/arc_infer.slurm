@@ -121,7 +121,7 @@ case "$JOB" in
     _deg=""; [ "${DEGRADATION:-clean}" != clean ] && _deg="_${DEGRADATION}"
     "$PY" tools/prior_shift.py \
       --model "$MODEL" --backend "$EVAL_BACKEND" --tensor-parallel-size "$TP" \
-      --splits "${SPLITS:-val,test}" --prompt "${PROMPT:-classify}" \
+      --splits "${SPLITS:-val,test}" --fit-splits "${FIT_SPLITS:-val}" --prompt "${PROMPT:-classify}" \
       --degradation "${DEGRADATION:-clean}" \
       ${LIMIT:+--limit "$LIMIT"} \
       --scores-out "${SCORES_OUT:-results/${VRR_DATASET}/oneshot_scores${ADAPTER:+_adapter}${_deg}.json}" \

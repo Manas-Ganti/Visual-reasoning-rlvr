@@ -101,8 +101,8 @@ def test_brier_and_ignorance_match_the_harness_anchors():
 def test_fit_uses_val_only_and_its_ai_fraction():
     val_z, val_y = lean_real_scores(100, seed=3)
     fit = ps.fit_all(val_z, val_y)
-    assert fit["val_n"] == 100
-    assert fit["val_ai_fraction"] == 0.5
+    assert fit["n"] == 100
+    assert fit["ai_fraction"] == 0.5
     # the same fit applied to unseen data of the same distribution still shifts it
     test_z, test_y = lean_real_scores(100, seed=4)
     assert ps.summarize(test_z, test_y, offset=fit["offset"])["acc"] > \
@@ -121,9 +121,9 @@ def test_cli_fits_from_a_saved_scores_file(tmp_path):
     out = subprocess.run([sys.executable, "tools/prior_shift.py", "--scores-in", str(scores)],
                          capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    assert "=== TEST" in out.stdout and "offset to val AI fraction" in out.stdout
+    assert "=== TEST (report this)" in out.stdout and "offset to fit AI fraction" in out.stdout
     fit = json.loads((tmp_path / "scores_fit.json").read_text())
-    assert fit["fit"]["val_n"] == 80
+    assert fit["fit"]["n"] == 80
 
 
 def test_platt_row_of_the_report_calls_AI_exactly_where_the_platt_probability_exceeds_half():
@@ -132,7 +132,7 @@ def test_platt_row_of_the_report_calls_AI_exactly_where_the_platt_probability_ex
     z, y = lean_real_scores(300, seed=7)
     fit = ps.fit_all(z, y)
     assert fit["platt_c"] > 0 and fit["platt_a"] > 0           # a lean toward REAL needs +c
-    text = ps.format_report(fit, z, y, z, y)
+    text = ps.format_report(fit, [("TEST", z, y)])
     row = next(l for l in text.splitlines() if "platt" in l)
     expect = sum((fit["platt_a"] * v + fit["platt_c"] > 0) == bool(l) for v, l in zip(z, y)) / len(z)
     cols = row.split()
@@ -140,3 +140,41 @@ def test_platt_row_of_the_report_calls_AI_exactly_where_the_platt_probability_ex
     assert abs(got_acc - expect) < 6e-4
     call = sum(fit["platt_a"] * v + fit["platt_c"] > 0 for v in z) / len(z)
     assert abs(float(cols[-6].rstrip("%")) / 100 - call) < 6e-4
+
+
+def _records(split, n, seed):
+    z, y = lean_real_scores(n, seed=seed)
+    return [{"id": f"{split}{i}", "split": split, "label": l, "p_ai": ps.sigmoid(v), "logit": v}
+            for i, (v, l) in enumerate(zip(z, y))]
+
+
+def _run(tmp_path, files, *extra):
+    return subprocess.run([sys.executable, "tools/prior_shift.py", "--scores-in", *map(str, files),
+                           *extra], capture_output=True, text=True)
+
+
+def test_fit_on_train_merges_files_and_shows_val_as_held_out(tmp_path):
+    a, b = tmp_path / "vt.json", tmp_path / "tr.json"
+    a.write_text(json.dumps({"meta": {"model": "fake"}, "records": _records("val", 60, 1) + _records("test", 60, 2)}))
+    b.write_text(json.dumps({"meta": {}, "records": _records("train", 400, 3)}))
+    out = _run(tmp_path, [a, b], "--fit-splits", "train")
+    assert out.returncode == 0, out.stderr
+    assert "fit on train only (n=400)" in out.stdout
+    assert "VAL (held out from the fit)" in out.stdout and "FIT DATA (train)" in out.stdout
+    fit = json.loads((tmp_path / "vt_fit.json").read_text())["fit"]
+    assert fit["fit_splits"] == ["train"] and fit["n"] == 400
+
+
+def test_the_test_split_can_never_be_fitted_on(tmp_path):
+    a = tmp_path / "s.json"
+    a.write_text(json.dumps({"meta": {}, "records": _records("val", 40, 1) + _records("test", 40, 2)}))
+    out = _run(tmp_path, [a], "--fit-splits", "val,test")
+    assert out.returncode != 0 and "must not include test" in (out.stderr + out.stdout)
+
+
+def test_scores_without_the_fit_or_test_split_are_saved_not_fitted(tmp_path):
+    a = tmp_path / "train_only.json"
+    a.write_text(json.dumps({"meta": {}, "records": _records("train", 40, 1)}))
+    out = _run(tmp_path, [a])                                    # default fit split = val
+    assert out.returncode == 0 and "not fitting yet" in out.stdout
+    assert not (tmp_path / "train_only_fit.json").exists()
