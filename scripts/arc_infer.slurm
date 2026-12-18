@@ -111,6 +111,18 @@ case "$JOB" in
       ${PHASE:+--phase "$PHASE"} \
       --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
     ;;
+  prior)
+    # Measure and move the class prior: one-shot first-token scores on val+test,
+    # then offset / best-threshold / Platt fitted on val and reported on test. The
+    # score stage needs vLLM first-token logprobs, so run it on A100/H200 from a
+    # Tinkercliffs login node, not on B200. Re-fit later on CPU with --scores-in.
+    "$PY" tools/prior_shift.py \
+      --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" \
+      --splits "${SPLITS:-val,test}" \
+      ${LIMIT:+--limit "$LIMIT"} \
+      --scores-out "${SCORES_OUT:-results/${VRR_DATASET}/oneshot_scores${ADAPTER:+_adapter}.json}" \
+      ${ADAPTER:+--adapter "$ADAPTER"} "$@"
+    ;;
   groupvar)
     if [ "$EVAL_BACKEND" = hf ]; then
       run_probe=(arc_torchrun tools/group_variance_probe.py --backend hf)
