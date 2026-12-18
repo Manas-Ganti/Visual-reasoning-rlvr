@@ -44,14 +44,14 @@
 #   sbatch --mail-user=you@vt.edu scripts/arc_infer.slurm
 
 set -euo pipefail
-# EVAL_BACKEND=hf (JOB=eval, distill or groupvar): one HF replica per GPU in the training
+# EVAL_BACKEND=hf (JOB=eval, distill, groupvar or prior): one HF replica per GPU in the training
 # env. Needed for adapters (vLLM drops part of them and now refuses them) and on
 # B200, where only the training env has Blackwell kernels.
 EVAL_BACKEND="${EVAL_BACKEND:-vllm}"
 case "$EVAL_BACKEND" in
   vllm) ARC_STAGE_ENV="$HOME/miniconda3/envs/vrr" ;;        # VRR_ENV overrides
   hf)   ARC_STAGE_ENV="$HOME/.conda/envs/vrr-train"         # -b200 on B200, see arc_env.sh
-        case "${JOB:-eval}" in eval|distill|groupvar) ;; *) echo "EVAL_BACKEND=hf only supports JOB=eval, distill or groupvar" >&2; exit 1 ;; esac ;;
+        case "${JOB:-eval}" in eval|distill|groupvar|prior) ;; *) echo "EVAL_BACKEND=hf only supports JOB=eval, distill, groupvar or prior" >&2; exit 1 ;; esac ;;
   *) echo "EVAL_BACKEND must be vllm or hf" >&2; exit 1 ;;
 esac
 # SLURM copies the batch script to its spool dir, so ${BASH_SOURCE[0]} does NOT
@@ -114,13 +114,17 @@ case "$JOB" in
   prior)
     # Measure and move the class prior: one-shot first-token scores on val+test,
     # then offset / best-threshold / Platt fitted on val and reported on test. The
-    # score stage needs vLLM first-token logprobs, so run it on A100/H200 from a
-    # Tinkercliffs login node, not on B200. Re-fit later on CPU with --scores-in.
+    # score stage runs on vLLM by default (A100/H200, from a Tinkercliffs login node);
+    # EVAL_BACKEND=hf scores through HF instead, which is how an ADAPTER is scored on a
+    # B200. DEGRADATION=jpeg|blur_downscale scores degraded copies (kept in a separate
+    # scores file). Re-fit later on CPU with --scores-in.
+    _deg=""; [ "${DEGRADATION:-clean}" != clean ] && _deg="_${DEGRADATION}"
     "$PY" tools/prior_shift.py \
-      --model "$MODEL" --backend vllm --tensor-parallel-size "$TP" \
+      --model "$MODEL" --backend "$EVAL_BACKEND" --tensor-parallel-size "$TP" \
       --splits "${SPLITS:-val,test}" --prompt "${PROMPT:-classify}" \
+      --degradation "${DEGRADATION:-clean}" \
       ${LIMIT:+--limit "$LIMIT"} \
-      --scores-out "${SCORES_OUT:-results/${VRR_DATASET}/oneshot_scores${ADAPTER:+_adapter}.json}" \
+      --scores-out "${SCORES_OUT:-results/${VRR_DATASET}/oneshot_scores${ADAPTER:+_adapter}${_deg}.json}" \
       ${ADAPTER:+--adapter "$ADAPTER"} "$@"
     ;;
   groupvar)

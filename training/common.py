@@ -1107,6 +1107,33 @@ class HFPolicy:
             "logprobs": logprobs,
         }
 
+    def first_token_logprobs(self, obs_list: list[dict], *, top_k: int = 20) -> list[dict[str, float]]:
+        """Top-``top_k`` logprobs of the FIRST generated token, as {token: logprob}.
+
+        The HF twin of ``VLLMPolicy.first_token_logprobs``: one forward pass, the
+        last position's log-softmax. It exists so a LoRA adapter can be scored on
+        the B200 nodes, where vLLM has no Blackwell kernels, and so the score is
+        taken through the same weights and hooks (including a prior offset) that
+        GRPO trains. Tokens are decoded to text so the caller's AI/REAL bucketing
+        is identical to the vLLM path.
+        """
+        import torch
+
+        inputs = build_inputs_batch(self.processor, obs_list, self.device)
+        with torch.no_grad():
+            out = self.model(**inputs)
+        logp = torch.log_softmax(out.logits[:, -1].float(), dim=-1)     # left padding: last col
+        top = logp.topk(top_k, dim=-1)
+        tok = getattr(self.processor, "tokenizer", self.processor)
+        rows = []
+        for vals, ids in zip(top.values.tolist(), top.indices.tolist()):
+            row: dict[str, float] = {}
+            for v, i in zip(vals, ids):
+                t = tok.decode([i])
+                row[t] = max(row.get(t, float("-inf")), v)
+            rows.append(row)
+        return rows
+
     def act_batch(
         self,
         obs_list: list[dict],

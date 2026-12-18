@@ -252,6 +252,7 @@ def score_splits(args) -> list[dict]:
     from PIL import Image
 
     from ceiling_probe import score_ai
+    from data import degradation
     from env import prompts
     from training import common, vllm_backend
 
@@ -267,7 +268,7 @@ def score_splits(args) -> list[dict]:
     rows = [json.loads(l) for l in open(args.manifest) if l.strip()]
     policy = vllm_backend.build_policy(args, adapter=args.adapter)
     if not hasattr(policy, "first_token_logprobs"):
-        raise SystemExit("prior_shift needs first-token logprobs: use --backend vllm")
+        raise SystemExit("prior_shift needs first-token logprobs: use --backend vllm or hf")
 
     records: list[dict] = []
     for split in [s.strip() for s in args.splits.split(",") if s.strip()]:
@@ -281,6 +282,7 @@ def score_splits(args) -> list[dict]:
             obs = []
             for r in chunk:
                 img = Image.open(os.path.join(common.REPO_ROOT, r["file_name"])).convert("RGB")
+                img = degradation.apply(img, args.degradation)     # same code the env uses
                 obs.append({"messages": system + [{"role": "user", "content": [
                     {"type": "image"}, {"type": "text", "text": question}]}],
                     "images": [img]})
@@ -299,6 +301,7 @@ def score_splits(args) -> list[dict]:
 
 
 def main() -> None:
+    from data.degradation import LEVELS
     from training import common, vllm_backend
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -319,6 +322,11 @@ def main() -> None:
                     help="classify: the one-word question the ceiling probe asks. direct: the "
                          "system prompt + user turn of InvestigationEnv(mode='direct'). Fit the "
                          "offset on the prompt the policy will run with.")
+    ap.add_argument("--degradation", choices=list(LEVELS), default="clean",
+                    help="Degrade every image (jpeg q30, or half-res blur) before scoring. A "
+                         "signal that is a generator fingerprint tends to collapse under mild "
+                         "JPEG/resizing; a semantic artifact survives. Fit on clean, then "
+                         "measure here to see whether the clean-fitted offset still holds.")
     ap.add_argument("--question", default=None)
     ap.add_argument("--dataset", default=None)
     ap.add_argument("--manifest", default=None)
@@ -339,7 +347,7 @@ def main() -> None:
     else:
         records = score_splits(args)
         meta = {"model": args.model, "adapter": args.adapter, "dataset": args.dataset,
-                "limit": args.limit, "prompt": args.prompt,
+                "limit": args.limit, "prompt": args.prompt, "degradation": args.degradation,
                 "note": "first-token score P(AI)/(P(AI)+P(REAL)), one-shot, full image"}
         scores_path = args.scores_out or os.path.join(
             common.results_dir(args.dataset), "oneshot_scores.json")
@@ -360,7 +368,8 @@ def main() -> None:
 
     fit = fit_all(val_z, val_y)
     print(f"\nmodel={meta.get('model')} adapter={meta.get('adapter')} "
-          f"dataset={meta.get('dataset')}")
+          f"dataset={meta.get('dataset')} prompt={meta.get('prompt')} "
+          f"degradation={meta.get('degradation', 'clean')}")
     print(f"fit on val only: offset {fit['offset']:+.3f} logits, best-acc threshold "
           f"{fit['best_acc_threshold']:+.3f} (val acc {fit['best_acc_threshold_val_acc']:.3f}), "
           f"platt a={fit['platt_a']:.3f} c={fit['platt_c']:+.3f}")

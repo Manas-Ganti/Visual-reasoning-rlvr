@@ -141,3 +141,40 @@ def test_install_sees_through_a_peft_style_wrapper():
 def test_no_offset_installs_nothing():
     assert po.install(Toy(), Proc(), None) is None
     assert po.install(Toy(), Proc(), 0.0) is None
+
+
+def test_hf_first_token_logprobs_returns_decoded_top_k(monkeypatch):
+    """HFPolicy.first_token_logprobs reads the LAST column (left padding) and decodes ids to text,
+    so the AI/REAL bucketing is the same one the vLLM path feeds."""
+    from training import common
+
+    class Tok(FakeTok):
+        def convert_tokens_to_ids(self, tok):
+            return 0
+
+    class Proc:
+        tokenizer = Tok()
+
+    class M(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def forward(self, **kw):
+            class O:
+                pass
+            o = O()
+            logits = torch.full((2, 3, V), -10.0)
+            logits[0, -1, 1] = 5.0       # row 0 favours "AI"
+            logits[1, -1, 3] = 5.0       # row 1 favours "REAL"
+            logits[:, 0, 9] = 50.0       # an earlier column must NOT be read
+            o.logits = logits
+            return o
+
+    monkeypatch.setattr(common, "build_inputs_batch", lambda proc, obs, dev: {"input_ids": None})
+    rows = common.HFPolicy(M(), Proc()).first_token_logprobs([{}, {}], top_k=3)
+    assert max(rows[0], key=rows[0].get) == "AI"
+    assert max(rows[1], key=rows[1].get) == "REAL"
+    assert "the" not in rows[0] and len(rows[0]) <= 3
+    from ceiling_probe import score_ai
+    assert score_ai(rows[0]) > 0.9 and score_ai(rows[1]) < 0.1

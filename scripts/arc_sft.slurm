@@ -40,7 +40,26 @@ EPOCHS="${EPOCHS:-2}"
 PER_DEVICE_BS="${PER_DEVICE_BS:-1}"               # multi-image contexts are big
 GRAD_ACCUM="${GRAD_ACCUM:-8}"
 # 32B goes to its own -ledger directory, which arc_grpo.slurm reads by default.
-[ "$MODEL" = 32b ] && SFT_OUT="${SFT_OUT:-checkpoints/${VRR_DATASET}/sft-qwen2.5-vl-32b-ledger}"
+# (Not for STAGE=direct: that default would overwrite the ledger checkpoint.)
+[ "$MODEL" = 32b ] && [ "${STAGE:-}" != direct ] && SFT_OUT="${SFT_OUT:-checkpoints/${VRR_DATASET}/sft-qwen2.5-vl-32b-ledger}"
+
+# STAGE=direct trains the SUPERVISED BASELINE for direct mode (training/sft_direct.py):
+# LoRA on the labels, reply = the verdict word, class-balanced. It is the arm GRPO has
+# to beat, so sweep LR (default 2e-5) and pick on VAL.
+#   STAGE=direct LR=2e-5 scripts/arc_submit.sh sft --b200 ...
+if [ "${STAGE:-}" = direct ]; then
+  arc_torchrun training/sft_direct.py \
+    --model "$MODEL" \
+    --deepspeed "$DS" \
+    --output-dir "${SFT_OUT:-checkpoints/${VRR_DATASET}/sft-direct-${MODEL}${LR:+-lr$LR}}" \
+    --epochs "$EPOCHS" \
+    ${LR:+--learning-rate "$LR"} \
+    --per-device-batch-size "$PER_DEVICE_BS" \
+    --grad-accum "$GRAD_ACCUM" \
+    --wandb-project "$WANDB_PROJECT" \
+    "$@"
+  exit 0
+fi
 
 # Effective batch = PER_DEVICE_BS × GRAD_ACCUM × (nodes × gpus/node).
 arc_torchrun training/sft.py \
