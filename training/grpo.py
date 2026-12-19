@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from env.environment import InvestigationEnv
 from env.reward import RewardConfig
-from training import common
+from training import common, hard_examples
 
 # Paths are dataset-namespaced (see training/common.py: VRR_DATASET).
 
@@ -353,6 +353,7 @@ def main():
                          "agent cannot tell where to look. Find it with "
                          "tools/ceiling_probe.py --condition overview.")
     ap.add_argument("--degradation", default="clean")
+    hard_examples.add_args(ap)
     ap.add_argument("--num-generations", type=int, default=8, help="GRPO group size G.")
     ap.add_argument("--learning-rate", type=float, default=1e-6)
     ap.add_argument("--beta", type=float, default=0.04, help="KL coefficient toward the reference.")
@@ -532,6 +533,7 @@ def main():
         f"| grad_accum={args.grad_accum}"
     )
 
+    train_idx = hard_examples.apply(args, env.records, train_idx, offset)
     dataset = common.build_seed_dataset(train_idx, degradation=args.degradation)
     # Only rank 0 writes the trajectory log — the demo reads one file, and
     # concurrent appends from 8+ ranks would interleave mid-record.

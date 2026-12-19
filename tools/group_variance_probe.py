@@ -48,7 +48,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from env.environment import InvestigationEnv  # noqa: E402
 from env.reward import RewardConfig  # noqa: E402
-from training import common, vllm_backend  # noqa: E402
+from training import common, hard_examples, vllm_backend  # noqa: E402
 
 
 def outcome_component(correct: bool, cfg: RewardConfig) -> float:
@@ -131,6 +131,7 @@ def main():
                          "agent cannot tell where to look. Find it with "
                          "tools/ceiling_probe.py --condition overview.")
     ap.add_argument("--degradation", default="clean")
+    hard_examples.add_args(ap)
     ap.add_argument("--temperature", type=float, default=0.7,
                     help="Match your GRPO rollout temperature — variance depends on it.")
     ap.add_argument("--top-p", type=float, default=0.9)
@@ -159,6 +160,11 @@ def main():
     idx = [i for i, r in enumerate(probe.records) if r.get("split", "train") == args.split]
     if not idx:
         raise SystemExit(f"No records in split {args.split!r} of {args.manifest}")
+    if args.hard_scores:
+        if args.split != "train":
+            raise SystemExit("--hard-scores selects training images; use --split train")
+        from training import prior_offset as _po
+        idx = hard_examples.apply(args, probe.records, idx, _po.resolve_offset(args.prior_offset, args.adapter))
     idx = common.limit_balanced(idx, probe.records, args.images)
 
     # G rollouts per image. All G share the image's manifest index, so the groups

@@ -106,6 +106,7 @@ arc_torchrun training/grpo.py \
   --overview-long-edge "$OVERVIEW_LONG_EDGE" \
   ${MAX_INSPECTS:+--max-inspects "$MAX_INSPECTS"} \
   ${MODE:+--mode "$MODE"} ${PRIOR_OFFSET:+--prior-offset "$PRIOR_OFFSET"} \
+  ${HARD_SCORES:+--hard-scores $HARD_SCORES} ${HARD_BAND:+--hard-band "$HARD_BAND"} \
   ${RESUME:+--resume ${RESUME}} \
   ${GRAD_ACCUM:+--grad-accum "$GRAD_ACCUM"} \
   ${MAX_NEW_TOKENS:+--max-new-tokens "$MAX_NEW_TOKENS"} \

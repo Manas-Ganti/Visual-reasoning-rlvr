@@ -141,6 +141,7 @@ case "$JOB" in
       --degradation "${DEGRADATION:-clean}" \
       --max-inspects "${MAX_INSPECTS:-4}" \
       ${MODE:+--mode "$MODE"} ${PRIOR_OFFSET:+--prior-offset "$PRIOR_OFFSET"} \
+      ${HARD_SCORES:+--hard-scores $HARD_SCORES} ${HARD_BAND:+--hard-band "$HARD_BAND"} \
       ${MAX_NEW_TOKENS:+--max-new-tokens "$MAX_NEW_TOKENS"} \
       --overview-long-edge "$OVERVIEW_LONG_EDGE" "$@"
     ;;
